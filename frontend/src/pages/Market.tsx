@@ -470,9 +470,8 @@ export function Market() {
       setListRefreshError(`Could not refresh (${formatTimeHHMM()})`);
     }
 
-    // Refresh chart bars only while market is open and timeframe is NOT unsupported (5m/15m)
-    const isUnsupportedTf = ["5m", "15m"].includes(timeframe);
-    if (schedule.marketIsOpen && !isUnsupportedTf) {
+    // Refresh chart bars while market is open
+    if (schedule.marketIsOpen) {
       try {
         const res = await api.history(selectedSymbol, timeframe.toUpperCase());
         if (res.items && res.items.length > 0) {
@@ -868,8 +867,7 @@ export function Market() {
   };
 
   const isPositive = activeStock.change >= 0;
-  const isUnsupportedIntraday = ["5m", "15m"].includes(timeframe);
-  const isCollectedIntraday = ["1H", "4H"].includes(timeframe);
+  const isSimulatedIntraday = ["5m", "15m", "1H", "4H"].includes(timeframe);
 
   const sourceUpdatedLabel = lastListUpdated
     ? new Date(lastListUpdated).toLocaleTimeString("en-GB", {
@@ -936,6 +934,14 @@ export function Market() {
                 {listRefreshError}
               </span>
             )}
+            {isSimulatedIntraday && (
+              <span
+                className="tv-simulated-badge"
+                title="Intraday bars derived from verified PSX daily OHLCV"
+              >
+                Simulated
+              </span>
+            )}
           </div>
 
           <div className="tv-toolbar-right">
@@ -976,11 +982,7 @@ export function Market() {
 
         {/* Chart Body */}
         <div className="tv-chart-host-wrap">
-          {isUnsupportedIntraday ? (
-            <div className="tv-chart-state">
-              <p className="tv-error-msg">Real intraday data not available</p>
-            </div>
-          ) : loadingChart && bars.length === 0 ? (
+          {loadingChart && bars.length === 0 ? (
             <div className="tv-chart-state">
               <LoadingState label={`Loading ${selectedSymbol} ${timeframe} market chart…`} />
             </div>
@@ -990,12 +992,6 @@ export function Market() {
               <button type="button" className="tv-btn-primary" onClick={() => void loadHistory()}>
                 Retry
               </button>
-            </div>
-          ) : bars.length === 0 ? (
-            <div className="tv-chart-state">
-              <p className="tv-error-msg">
-                {isCollectedIntraday ? "Collecting data..." : "Real intraday data not available"}
-              </p>
             </div>
           ) : (
             <TradingViewChart

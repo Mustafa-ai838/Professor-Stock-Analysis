@@ -406,19 +406,6 @@ def stock_history(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, or 5Y.",
         )
-    if requested in {"1H", "4H"}:
-        if _uses_psx_lens() and market_data_config.is_market_open_now():
-            collect_once_if_due(db)
-        items = build_intraday_candles(db, symbol.upper(), requested)
-        return {
-            "symbol": symbol.upper(),
-            "range": requested,
-            "items": items,
-            "data_source": provider.source,
-            "freshness_status": "LIVE" if items else "UNAVAILABLE",
-            "last_updated": items[-1]["timestamp"] if items else None,
-            "high_low_note": None if items else "Collecting data...",
-        }
     if _uses_psx_lens():
         try:
             return provider.history(symbol.upper(), requested)

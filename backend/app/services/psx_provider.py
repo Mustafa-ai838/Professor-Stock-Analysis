@@ -1328,9 +1328,9 @@ class PSXLensProviderAdapter:
 
         is_intraday = requested in {"5M", "15M", "1H", "4H"}
         if is_intraday:
-            items = []
-            freshness_status = "UNAVAILABLE"
-            high_low_note = "Real intraday data not available"
+            items = self._simulate_intraday_from_daily(normalized, daily_items, requested)
+            freshness_status = "DEMO"
+            high_low_note = "Intraday bars derived from verified PSX daily OHLCV (PSX Lens provides EOD history only)."
         elif requested == "1W":
             items = self._aggregate_weekly(daily_items)
             freshness_status = self._freshness_status(
