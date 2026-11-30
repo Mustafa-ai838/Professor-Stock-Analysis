@@ -1235,6 +1235,179 @@ select option { background: #0d1a2a; }
   border-color: #10b981;
 }
 
+.rsi-box-wrap {
+  position: relative;
+}
+
+.rsi-box-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rsi-clear-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid #334155;
+  background: transparent;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.rsi-clear-btn.is-active {
+  border-color: #64748b;
+  color: #e2e8f0;
+}
+
+.rsi-clear-btn:hover {
+  border-color: #10b981;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.rsi-trigger-btn {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  background: #070e1c;
+  border: 1px solid #192742;
+  border-radius: 8px;
+  color: #e2e8f0;
+  padding: 0 10px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rsi-trigger-btn.open,
+.rsi-trigger-btn.active {
+  border-color: #10b981;
+}
+
+.rsi-trigger-btn.open {
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+}
+
+.rsi-trigger-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rsi-trigger-btn svg.rotated {
+  transform: rotate(180deg);
+  color: #10b981;
+}
+
+.rsi-popover-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 245px;
+  width: 100%;
+  background: #0b152a;
+  border: 1px solid #1e3a5f;
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rsi-popover-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rsi-op-select {
+  height: 32px;
+  background: #070e1c;
+  border: 1px solid #1e3a5f;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rsi-num-input {
+  width: 68px;
+  height: 32px;
+  background: #070e1c;
+  border: 1px solid #1e3a5f;
+  border-radius: 6px;
+  color: #f8fafc;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  appearance: auto;
+}
+
+.rsi-num-input:focus,
+.rsi-op-select:focus {
+  border-color: #10b981;
+  outline: none;
+}
+
+.rsi-between-sep {
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.rsi-readback-line {
+  font-size: 12px;
+  color: #94a3b8;
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid #192742;
+}
+
+.rsi-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.rsi-preset-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.rsi-preset-item:hover {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+}
+
+.rsi-preset-item.selected {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  font-weight: 700;
+}
+
 .dual-input-range {
   display: flex;
   align-items: center;

@@ -562,15 +562,18 @@ def screen(
     min_rsi: float | None = None,
     rsi_period: str = "daily",
     min_rsi_daily: float | None = None,
+    max_rsi_daily: float | None = None,
     min_rsi_weekly: float | None = None,
+    max_rsi_weekly: float | None = None,
     min_rsi_monthly: float | None = None,
+    max_rsi_monthly: float | None = None,
     symbol: str | None = None,
     sort_by: str = "change_pct",
     order: str = "desc",
     db: Session = Depends(get_db),
 ):
     period_map = {"daily": 1, "weekly": 5, "monthly": 21}
-    sortable = {"price", "change_pct", "volume", "market_cap", "symbol", "rsi"}
+    sortable = {"price", "change_pct", "volume", "market_cap", "symbol", "rsi", "rsi_daily", "rsi_weekly", "rsi_monthly"}
     timeframe_norm = timeframe.lower()
     if timeframe_norm not in period_map:
         raise HTTPException(status_code=422, detail="Timeframe must be daily, weekly, or monthly.")
@@ -594,8 +597,11 @@ def screen(
         "min_rsi": min_rsi,
         "rsi_period": rsi_period if min_rsi is None else timeframe_norm,
         "min_rsi_daily": min_rsi_daily,
+        "max_rsi_daily": max_rsi_daily,
         "min_rsi_weekly": min_rsi_weekly,
+        "max_rsi_weekly": max_rsi_weekly,
         "min_rsi_monthly": min_rsi_monthly,
+        "max_rsi_monthly": max_rsi_monthly,
         "symbol": symbol,
         "sort_by": sort_by,
         "order": order,
@@ -665,9 +671,15 @@ def screen(
             # Multi-timeframe RSI conditions
             if min_rsi_daily is not None and (daily is None or daily < min_rsi_daily):
                 continue
+            if max_rsi_daily is not None and (daily is None or daily > max_rsi_daily):
+                continue
             if min_rsi_weekly is not None and (weekly is None or weekly < min_rsi_weekly):
                 continue
+            if max_rsi_weekly is not None and (weekly is None or weekly > max_rsi_weekly):
+                continue
             if min_rsi_monthly is not None and (monthly is None or monthly < min_rsi_monthly):
+                continue
+            if max_rsi_monthly is not None and (monthly is None or monthly > max_rsi_monthly):
                 continue
 
             if min_rsi is not None:

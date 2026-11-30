@@ -1165,6 +1165,10 @@ class PSXLensProviderAdapter:
                 stock["rsi_daily"] = tf["rsi_daily"]
                 stock["rsi_weekly"] = tf["rsi_weekly"]
                 stock["rsi_monthly"] = tf["rsi_monthly"]
+            else:
+                stock["rsi_daily"] = None
+                stock["rsi_weekly"] = None
+                stock["rsi_monthly"] = None
 
             if timeframe == "weekly":
                 stock["price"] = weekly_price
@@ -1209,8 +1213,11 @@ class PSXLensProviderAdapter:
             ("min_dividend", "latest_dividend", lambda value, limit: value >= limit),
             ("min_dividend_yield", "dividend_yield", lambda value, limit: value >= limit),
             ("min_rsi_daily", "rsi_daily", lambda value, limit: value >= limit),
+            ("max_rsi_daily", "rsi_daily", lambda value, limit: value <= limit),
             ("min_rsi_weekly", "rsi_weekly", lambda value, limit: value >= limit),
+            ("max_rsi_weekly", "rsi_weekly", lambda value, limit: value <= limit),
             ("min_rsi_monthly", "rsi_monthly", lambda value, limit: value >= limit),
+            ("max_rsi_monthly", "rsi_monthly", lambda value, limit: value <= limit),
         )
         for filter_key, stock_key, predicate in numeric_filters:
             threshold = filters.get(filter_key)

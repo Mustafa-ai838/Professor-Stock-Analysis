@@ -19,13 +19,23 @@ import {
 import { ErrorState, LoadingState, formatNumber } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { api, ApiError } from "../services/api";
-import type { BatchQuoteItem, ScreenerResponse, Stock } from "../types";
+import type { BatchQuoteItem, ScreenerResponse } from "../types";
 
 type TimeframeOption = "daily" | "weekly" | "monthly";
+type RsiOperator = "over" | "under" | "between";
+type RsiBoxField = "rsiDaily" | "rsiWeekly" | "rsiMonthly";
+type RsiBoxState = {
+  active: boolean;
+  op: RsiOperator;
+  min: string;
+  max: string;
+};
 
 type ScreenerFilters = {
   timeframe: TimeframeOption;
-  minRsi: string;
+  rsiDaily: RsiBoxState;
+  rsiWeekly: RsiBoxState;
+  rsiMonthly: RsiBoxState;
   sector: string;
   dividend: string;
   minPrice: string;
@@ -35,11 +45,15 @@ type ScreenerFilters = {
   symbol: string;
 };
 
-type SortKey = "symbol" | "price" | "change_pct" | "volume" | "rsi";
+type SortKey = "symbol" | "price" | "change_pct" | "volume" | "rsi" | "rsi_daily" | "rsi_weekly" | "rsi_monthly";
+
+const DEFAULT_RSI_BOX: RsiBoxState = { active: false, op: "over", min: "60", max: "70" };
 
 const DEFAULT_FILTERS: ScreenerFilters = {
   timeframe: "daily",
-  minRsi: "60",
+  rsiDaily: { active: true, op: "over", min: "60", max: "70" },
+  rsiWeekly: { ...DEFAULT_RSI_BOX },
+  rsiMonthly: { ...DEFAULT_RSI_BOX },
   sector: "All Sectors",
   dividend: "Any",
   minPrice: "",
@@ -48,6 +62,55 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   percentChange: "Any",
   symbol: "",
 };
+
+const RSI_BOX_DEFS: Array<{ field: RsiBoxField; id: "daily" | "weekly" | "monthly"; label: string }> = [
+  { field: "rsiDaily", id: "daily", label: "Daily RSI" },
+  { field: "rsiWeekly", id: "weekly", label: "Weekly RSI" },
+  { field: "rsiMonthly", id: "monthly", label: "Monthly RSI" },
+];
+
+const RSI_PRESETS: Array<{ label: string; op: "over" | "under"; val: string }> = [
+  { label: "Over 90", op: "over", val: "90" },
+  { label: "Over 80", op: "over", val: "80" },
+  { label: "Over 70", op: "over", val: "70" },
+  { label: "Over 60", op: "over", val: "60" },
+  { label: "Under 40", op: "under", val: "40" },
+  { label: "Under 30", op: "under", val: "30" },
+  { label: "Under 20", op: "under", val: "20" },
+  { label: "Under 10", op: "under", val: "10" },
+];
+
+function parseRsiNum(raw: string): number | null {
+  if (!raw.trim()) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(100, num));
+}
+
+function normalizeRsiBox(raw: unknown, fallback: RsiBoxState): RsiBoxState {
+  if (!raw || typeof raw !== "object") return { ...fallback };
+  const obj = raw as Record<string, unknown>;
+  const op: RsiOperator = obj.op === "under" || obj.op === "between" ? obj.op : "over";
+  return {
+    active: Boolean(obj.active),
+    op,
+    min: typeof obj.min === "string" ? obj.min : fallback.min,
+    max: typeof obj.max === "string" ? obj.max : fallback.max,
+  };
+}
+
+function formatRsiTriggerText(box: RsiBoxState): string {
+  if (!box.active) return "Any";
+  if (box.op === "under") return `Under ${box.min || "40"}`;
+  if (box.op === "between") return `Between ${box.min || "40"} - ${box.max || "60"}`;
+  return `Over ${box.min || "60"}`;
+}
+
+function formatRsiReadback(label: string, box: RsiBoxState): string {
+  if (box.op === "under") return `${label} is under ${box.min || "40"}`;
+  if (box.op === "between") return `${label} is between ${box.min || "40"} and ${box.max || "60"}`;
+  return `${label} is over ${box.min || "60"}`;
+}
 
 const TIMEFRAME_META: Record<
   TimeframeOption,
@@ -129,13 +192,6 @@ function formatShortDate(value: string | null | undefined): string | null {
   }).format(parsed);
 }
 
-function resolveRowRsi(stock: Stock, timeframe: TimeframeOption): number | null {
-  if (stock.rsi !== undefined && stock.rsi !== null) return stock.rsi;
-  if (timeframe === "weekly") return stock.rsi_weekly ?? null;
-  if (timeframe === "monthly") return stock.rsi_monthly ?? null;
-  return stock.rsi_daily ?? null;
-}
-
 export function Screener() {
   const [filters, setFilters] = useState<ScreenerFilters>(DEFAULT_FILTERS);
   const [applied, setApplied] = useState<ScreenerFilters>(DEFAULT_FILTERS);
@@ -146,6 +202,9 @@ export function Screener() {
 
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
   const tfMenuRef = useRef<HTMLDivElement>(null);
+  const [openRsiBox, setOpenRsiBox] = useState<RsiBoxField | null>(null);
+  const rsiGridRef = useRef<HTMLDivElement>(null);
+  const rsiApplyTimerRef = useRef<number | null>(null);
 
   const schedule = useMarketSchedule();
   const [data, setData] = useState<ScreenerResponse | null>(null);
@@ -161,16 +220,23 @@ export function Screener() {
 
   const navigate = useNavigate();
 
-  // Close timeframe dropdown on outside click or Escape
+  // Close timeframe / RSI dropdowns on outside click or Escape
   useEffect(() => {
-    if (!tfMenuOpen) return;
+    if (!tfMenuOpen && !openRsiBox) return;
     const handleMouseDown = (event: MouseEvent) => {
-      if (tfMenuRef.current && !tfMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (tfMenuOpen && tfMenuRef.current && !tfMenuRef.current.contains(target)) {
         setTfMenuOpen(false);
+      }
+      if (openRsiBox && rsiGridRef.current && !rsiGridRef.current.contains(target)) {
+        setOpenRsiBox(null);
       }
     };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setTfMenuOpen(false);
+      if (event.key === "Escape") {
+        setTfMenuOpen(false);
+        setOpenRsiBox(null);
+      }
     };
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("keydown", handleKey);
@@ -178,7 +244,13 @@ export function Screener() {
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("keydown", handleKey);
     };
-  }, [tfMenuOpen]);
+  }, [tfMenuOpen, openRsiBox]);
+
+  useEffect(() => {
+    return () => {
+      if (rsiApplyTimerRef.current !== null) window.clearTimeout(rsiApplyTimerRef.current);
+    };
+  }, []);
 
   // Restore saved strategy if logged in
   useEffect(() => {
@@ -187,21 +259,27 @@ export function Screener() {
       .screenerSettings()
       .then((res) => {
         if (res.settings && Object.keys(res.settings).length > 0) {
-          const s = res.settings;
+          const s = res.settings as Record<string, unknown>;
           const validTf: TimeframeOption =
             s.timeframe === "weekly" || s.timeframe === "monthly" || s.timeframe === "daily"
               ? s.timeframe
               : DEFAULT_FILTERS.timeframe;
+          const legacyDaily: RsiBoxState =
+            typeof s.minRsi === "string"
+              ? { active: Boolean(s.minRsi), op: "over", min: s.minRsi || "60", max: "70" }
+              : DEFAULT_FILTERS.rsiDaily;
           const restored: ScreenerFilters = {
             timeframe: validTf,
-            minRsi: s.minRsi ?? DEFAULT_FILTERS.minRsi,
-            sector: s.sector ?? DEFAULT_FILTERS.sector,
-            dividend: s.dividend ?? DEFAULT_FILTERS.dividend,
-            minPrice: s.minPrice ?? "",
-            maxPrice: s.maxPrice ?? "",
-            volume: s.volume ?? DEFAULT_FILTERS.volume,
-            percentChange: s.percentChange ?? DEFAULT_FILTERS.percentChange,
-            symbol: s.symbol ?? "",
+            rsiDaily: s.rsiDaily ? normalizeRsiBox(s.rsiDaily, DEFAULT_FILTERS.rsiDaily) : legacyDaily,
+            rsiWeekly: normalizeRsiBox(s.rsiWeekly, DEFAULT_FILTERS.rsiWeekly),
+            rsiMonthly: normalizeRsiBox(s.rsiMonthly, DEFAULT_FILTERS.rsiMonthly),
+            sector: typeof s.sector === "string" ? s.sector : DEFAULT_FILTERS.sector,
+            dividend: typeof s.dividend === "string" ? s.dividend : DEFAULT_FILTERS.dividend,
+            minPrice: typeof s.minPrice === "string" ? s.minPrice : "",
+            maxPrice: typeof s.maxPrice === "string" ? s.maxPrice : "",
+            volume: typeof s.volume === "string" ? s.volume : DEFAULT_FILTERS.volume,
+            percentChange: typeof s.percentChange === "string" ? s.percentChange : DEFAULT_FILTERS.percentChange,
+            symbol: typeof s.symbol === "string" ? s.symbol : "",
           };
           setFilters(restored);
           setApplied(restored);
@@ -231,10 +309,23 @@ export function Screener() {
       if (source.maxPrice.trim()) {
         params.set("max_price", source.maxPrice.trim());
       }
-      if (source.minRsi) {
-        params.set("min_rsi", source.minRsi);
-        params.set("rsi_period", source.timeframe);
-      }
+
+      const applyBox = (period: "daily" | "weekly" | "monthly", box: RsiBoxState) => {
+        if (!box.active) return;
+        const n1 = parseRsiNum(box.min);
+        const n2 = parseRsiNum(box.max);
+        if (box.op === "over" && n1 !== null) {
+          params.set(`min_rsi_${period}`, String(n1));
+        } else if (box.op === "under" && n1 !== null) {
+          params.set(`max_rsi_${period}`, String(n1));
+        } else if (box.op === "between" && n1 !== null && n2 !== null) {
+          params.set(`min_rsi_${period}`, String(Math.min(n1, n2)));
+          params.set(`max_rsi_${period}`, String(Math.max(n1, n2)));
+        }
+      };
+      applyBox("daily", source.rsiDaily);
+      applyBox("weekly", source.rsiWeekly);
+      applyBox("monthly", source.rsiMonthly);
       if (source.dividend === "Paid") {
         params.set("min_dividend", "0.01");
       } else if (source.dividend === "HighYield") {
@@ -380,14 +471,39 @@ export function Screener() {
   };
 
   const handleReset = () => {
-    const cleanReset: ScreenerFilters = { ...DEFAULT_FILTERS, minRsi: "" };
+    const cleanReset: ScreenerFilters = {
+      ...DEFAULT_FILTERS,
+      rsiDaily: { ...DEFAULT_RSI_BOX },
+      rsiWeekly: { ...DEFAULT_RSI_BOX },
+      rsiMonthly: { ...DEFAULT_RSI_BOX },
+    };
     setFilters(cleanReset);
     setApplied(cleanReset);
+    setOpenRsiBox(null);
     setSortBy("change_pct");
     setOrder("desc");
     setCurrentPage(1);
     setPageSize(50);
     setStatusMessage("Filters cleared.");
+  };
+
+  const updateRsiBox = (field: RsiBoxField, nextBox: RsiBoxState, immediate = true) => {
+    setFilters((prev) => {
+      const next = { ...prev, [field]: nextBox };
+      if (immediate) {
+        if (rsiApplyTimerRef.current !== null) window.clearTimeout(rsiApplyTimerRef.current);
+        setApplied(next);
+        setCurrentPage(1);
+      } else {
+        if (rsiApplyTimerRef.current !== null) window.clearTimeout(rsiApplyTimerRef.current);
+        rsiApplyTimerRef.current = window.setTimeout(() => {
+          setApplied(next);
+          setCurrentPage(1);
+        }, 250);
+      }
+      return next;
+    });
+    setStatusMessage("");
   };
 
   const handleSaveStrategy = async () => {
@@ -414,7 +530,9 @@ export function Screener() {
       tfMeta.priceLabel,
       "Change %",
       "Volume",
-      `RSI (${tfMeta.label})`,
+      "RSI (D)",
+      "RSI (W)",
+      "RSI (M)",
       "Last Dividend Amount",
       "Last Dividend Date",
       "Next Dividend",
@@ -428,7 +546,9 @@ export function Screener() {
       s.price,
       s.change_pct,
       s.volume ?? "",
-      resolveRowRsi(s, applied.timeframe) ?? "",
+      s.rsi_daily ?? "N/A",
+      s.rsi_weekly ?? "N/A",
+      s.rsi_monthly ?? "N/A",
       s.last_dividend_amount ?? s.latest_dividend ?? "",
       s.last_dividend_date ?? "",
       s.next_dividend_date ? `${s.next_dividend_date}${s.next_dividend_amount != null ? ` (${s.next_dividend_amount})` : ""}` : "Not Announced",
@@ -497,7 +617,9 @@ export function Screener() {
 
   const activeSummaryText = useMemo(() => {
     const parts: string[] = [`Timeframe: ${activeTfMeta.label} (${activeTfMeta.shortNote})`];
-    if (applied.minRsi) parts.push(`${activeTfMeta.label} RSI ≥ ${applied.minRsi}`);
+    for (const def of RSI_BOX_DEFS) {
+      if (applied[def.field].active) parts.push(`${def.label}: ${formatRsiTriggerText(applied[def.field])}`);
+    }
     if (applied.sector !== "All Sectors") parts.push(`Sector: ${applied.sector}`);
     if (applied.symbol.trim()) parts.push(`Search: "${applied.symbol.trim().toUpperCase()}"`);
     if (applied.dividend !== "Any") parts.push("Dividend Active");
@@ -544,7 +666,7 @@ export function Screener() {
           {statusMessage && <span className="screener-status-inline">{statusMessage}</span>}
         </div>
 
-        <div className="filter-columns-grid screener-filters-four-col">
+        <div className="filter-columns-grid screener-filters-four-col" ref={rsiGridRef}>
           {/* 1. Real Clickable Timeframe Dropdown (NOT static plain text) */}
           <div className="filter-field-group" ref={tfMenuRef}>
             <label className="filter-label">
@@ -597,31 +719,150 @@ export function Screener() {
             </div>
           </div>
 
-          {/* 2. RSI 60 Filter (applies to selected timeframe) */}
-          <div className="filter-field-group">
-            <label className="filter-label" htmlFor="screener-rsi-select">
-              RSI 60 Filter
-              <span title="Filters stocks using RSI for your selected timeframe">
-                <Info size={12} className="info-icon" />
-              </span>
-            </label>
-            <select
-              id="screener-rsi-select"
-              className="filter-select"
-              value={filters.minRsi}
-              onChange={(e) => {
-                const next = { ...filters, minRsi: e.target.value };
-                setFilters(next);
-                setApplied(next);
-                setCurrentPage(1);
-              }}
-            >
-              <option value="60">RSI 60+ (Above 60)</option>
-              <option value="">All RSI Levels</option>
-              <option value="50">RSI 50+ (Above 50)</option>
-              <option value="70">Overbought (Above 70)</option>
-            </select>
-          </div>
+          {/* 2–4. Three Independent RSI Filter Boxes (Daily RSI, Weekly RSI, Monthly RSI) */}
+          {RSI_BOX_DEFS.map((def) => {
+            const box = filters[def.field];
+            const isOpen = openRsiBox === def.field;
+            return (
+              <div className="filter-field-group rsi-box-wrap" key={def.field}>
+                <label className="filter-label" htmlFor={`screener-rsi-${def.id}-btn`}>
+                  {def.label}
+                  <span title={`Filter by ${def.label} independently`}>
+                    <Info size={12} className="info-icon" />
+                  </span>
+                </label>
+                <div className="rsi-box-row">
+                  <button
+                    type="button"
+                    className={`rsi-clear-btn ${box.active ? "is-active" : ""}`}
+                    onClick={() => updateRsiBox(def.field, { ...box, active: false }, true)}
+                    title={`Reset ${def.label} to Any`}
+                    aria-label={`Clear ${def.label}`}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    id={`screener-rsi-${def.id}-btn`}
+                    className={`rsi-trigger-btn ${isOpen ? "open" : ""} ${box.active ? "active" : ""}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenRsiBox((prev) => (prev === def.field ? null : def.field))}
+                  >
+                    <span>{formatRsiTriggerText(box)}</span>
+                    <ChevronDown size={14} className={isOpen ? "rotated" : ""} />
+                  </button>
+                </div>
+
+                {isOpen && (
+                  <div className="rsi-popover-panel" role="dialog" aria-label={`${def.label} Filter`}>
+                    <div className="rsi-popover-controls">
+                      <select
+                        className="rsi-op-select"
+                        aria-label={`${def.label} operator`}
+                        value={box.op}
+                        onChange={(e) => {
+                          const nextOp = e.target.value as RsiOperator;
+                          const nextBox: RsiBoxState =
+                            nextOp === "between"
+                              ? { active: true, op: "between", min: box.min || "40", max: box.max || "60" }
+                              : nextOp === "under"
+                              ? { active: true, op: "under", min: box.op === "over" && !box.active ? "40" : box.min || "40", max: box.max }
+                              : { active: true, op: "over", min: box.min || "60", max: box.max };
+                          updateRsiBox(def.field, nextBox, true);
+                        }}
+                      >
+                        <option value="over">Over</option>
+                        <option value="under">Under</option>
+                        <option value="between">Between</option>
+                      </select>
+
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        className="rsi-num-input"
+                        aria-label={box.op === "between" ? `${def.label} min value` : `${def.label} value`}
+                        value={box.min}
+                        onChange={(e) =>
+                          updateRsiBox(
+                            def.field,
+                            { ...box, active: e.target.value.trim() !== "", min: e.target.value },
+                            false,
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            updateRsiBox(def.field, { ...box, active: box.min.trim() !== "" }, true);
+                            setOpenRsiBox(null);
+                          }
+                        }}
+                      />
+
+                      {box.op === "between" && (
+                        <>
+                          <span className="rsi-between-sep">–</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            className="rsi-num-input"
+                            aria-label={`${def.label} max value`}
+                            value={box.max}
+                            onChange={(e) =>
+                              updateRsiBox(
+                                def.field,
+                                { ...box, active: box.min.trim() !== "" && e.target.value.trim() !== "", max: e.target.value },
+                                false,
+                              )
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                updateRsiBox(
+                                  def.field,
+                                  { ...box, active: box.min.trim() !== "" && box.max.trim() !== "" },
+                                  true,
+                                );
+                                setOpenRsiBox(null);
+                              }
+                            }}
+                          />
+                        </>
+                      )}
+                    </div>
+
+                    <div className="rsi-readback-line">
+                      &ldquo;{formatRsiReadback(def.label, box)}&rdquo;
+                    </div>
+
+                    <div className="rsi-preset-list">
+                      {RSI_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className={`rsi-preset-item ${
+                            box.active && box.op === preset.op && box.min === preset.val ? "selected" : ""
+                          }`}
+                          onClick={() => {
+                            updateRsiBox(
+                              def.field,
+                              { ...box, active: true, op: preset.op, min: preset.val },
+                              true,
+                            );
+                            setOpenRsiBox(null);
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {/* 3. Sector Dropdown */}
           <div className="filter-field-group">
@@ -811,8 +1052,14 @@ export function Screener() {
                   <th className="screener-th-sortable" onClick={() => handleSortClick("volume")}>
                     <span className="screener-th-inner">Volume {renderSortIcon("volume")}</span>
                   </th>
-                  <th className="screener-th-sortable" onClick={() => handleSortClick("rsi")}>
-                    <span className="screener-th-inner">RSI 60 {renderSortIcon("rsi")}</span>
+                  <th className="screener-th-sortable" onClick={() => handleSortClick("rsi_daily")}>
+                    <span className="screener-th-inner">RSI {renderSortIcon("rsi_daily")}</span>
+                  </th>
+                  <th className="screener-th-sortable" onClick={() => handleSortClick("rsi_weekly")}>
+                    <span className="screener-th-inner">RSI (W) {renderSortIcon("rsi_weekly")}</span>
+                  </th>
+                  <th className="screener-th-sortable" onClick={() => handleSortClick("rsi_monthly")}>
+                    <span className="screener-th-inner">RSI (M) {renderSortIcon("rsi_monthly")}</span>
                   </th>
                   <th>Last Dividend</th>
                   <th>Next Dividend</th>
@@ -823,7 +1070,6 @@ export function Screener() {
               </thead>
               <tbody>
                 {paginatedItems.map((stock) => {
-                  const rsiVal = resolveRowRsi(stock, applied.timeframe);
                   const lastDivAmt = stock.last_dividend_amount ?? stock.latest_dividend ?? null;
                   const lastDivDate = formatShortDate(stock.last_dividend_date);
                   const nextDivDate = formatShortDate(stock.next_dividend_date);
@@ -873,16 +1119,18 @@ export function Screener() {
                       {/* 4. Volume */}
                       <td className="volume-cell">{formatVolumeShort(stock.volume)}</td>
 
-                      {/* 5. RSI 60 (single value for active timeframe) */}
-                      <td>
-                        {rsiVal !== null ? (
-                          <span className={`screener-rsi-pill ${rsiVal >= 60 ? "above60" : "below60"}`}>
-                            {rsiVal.toFixed(1)}
-                          </span>
-                        ) : (
-                          <span className="screener-muted-cell">—</span>
-                        )}
-                      </td>
+                      {/* 5–7. Real Daily, Weekly & Monthly RSI columns (N/A if insufficient history) */}
+                      {[stock.rsi_daily, stock.rsi_weekly, stock.rsi_monthly].map((val, rIdx) => (
+                        <td key={rIdx}>
+                          {val !== null && val !== undefined ? (
+                            <span className={`screener-rsi-pill ${val >= 60 ? "above60" : "below60"}`}>
+                              {val.toFixed(1)}
+                            </span>
+                          ) : (
+                            <span className="screener-muted-cell">N/A</span>
+                          )}
+                        </td>
+                      ))}
 
                       {/* 6. Last Dividend (how much / when) */}
                       <td>

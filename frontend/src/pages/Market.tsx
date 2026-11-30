@@ -742,6 +742,8 @@ export function Market() {
         price: selectedDetail.price,
         change: chg,
         change_pct: selectedDetail.change_pct,
+        no_data: selectedDetail.no_data,
+        freshness_status: selectedDetail.freshness_status,
       };
     }
     const inWl = watchlistStocks.find((s) => s.symbol === selectedSymbol);
@@ -753,6 +755,8 @@ export function Market() {
         price: inWl.price,
         change: chg,
         change_pct: inWl.change_pct,
+        no_data: inWl.no_data,
+        freshness_status: inWl.freshness_status,
       };
     }
     const lastBar = bars[bars.length - 1];
@@ -767,6 +771,8 @@ export function Market() {
       price: close,
       change: diff,
       change_pct: pct,
+      no_data: false,
+      freshness_status: undefined,
     };
   }, [selectedDetail, watchlistStocks, selectedSymbol, bars]);
 
@@ -851,11 +857,15 @@ export function Market() {
               {activeStock.name} · {timeframe} · PSX
             </span>
             <div className="tv-price-inline">
-              {hasNoQuoteData(activeStock) ? (
+              {loadingChart && activeStock.price <= 0 ? (
+                <strong className="tv-live-price">—</strong>
+              ) : !listRefreshError && (activeStock.no_data || activeStock.freshness_status === "UNAVAILABLE") ? (
                 <>
                   <strong className="tv-live-price">No data</strong>
                   <span className="tv-price-change">—</span>
                 </>
+              ) : hasNoQuoteData(activeStock) ? (
+                <strong className="tv-live-price">—</strong>
               ) : (
                 <>
                   <strong className="tv-live-price">{formatNumber(activeStock.price)}</strong>
