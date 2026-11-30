@@ -31,9 +31,15 @@ app = FastAPI(title="Professor Stock Analysis API", version="1.0.0", lifespan=li
 allowed_origins = {
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "https://professor-stock-analysis.vercel.app",
     *(origin.strip() for origin in os.getenv("FRONTEND_URL", "").split(",") if origin.strip()),
 }
-for env_host in (os.getenv("RENDER_EXTERNAL_URL"), os.getenv("RAILWAY_PUBLIC_DOMAIN")):
+for env_host in (
+    os.getenv("RENDER_EXTERNAL_URL"),
+    os.getenv("RAILWAY_PUBLIC_DOMAIN"),
+    os.getenv("VERCEL_URL"),
+    os.getenv("VERCEL_PROJECT_PRODUCTION_URL"),
+):
     if env_host and env_host.strip():
         host = env_host.strip().rstrip("/")
         allowed_origins.add(host if host.startswith("http") else f"https://{host}")

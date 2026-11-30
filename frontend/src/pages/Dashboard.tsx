@@ -11,11 +11,12 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { formatCompact, formatNumber, LoadingState } from "../components/ui";
-import { usePolling } from "../hooks/usePolling";
+import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { api } from "../services/api";
-import type { MarketOverview, PricePoint, Stock } from "../types";
+import type { BatchQuoteItem, MarketOverview, PricePoint, Stock } from "../types";
 
 export function Dashboard() {
+  const schedule = useMarketSchedule();
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [history, setHistory] = useState<PricePoint[]>([]);
   const [timeframe, setTimeframe] = useState<string>("1D");
@@ -23,16 +24,31 @@ export function Dashboard() {
   const [screenerStocks, setScreenerStocks] = useState<Stock[]>([]);
   const [news, setNews] = useState<Array<{ id: number; headline: string; published_at: string }>>([]);
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const navigate = useNavigate();
 
-  // Load market overview
+  // Unified refresh: top index/gainers/losers/sectors AND all site stocks use the same source & schedule
   const loadOverview = useCallback(async () => {
     try {
-      const data = await api.overview();
+      const [data, batch] = await Promise.all([api.overview(), api.quotes()]);
       setOverview(data);
+      const bySym = new Map<string, BatchQuoteItem>(
+        (batch.items ?? []).map((q) => [q.symbol.toUpperCase(), q]),
+      );
+      const missingSet = new Set((batch.missing_symbols ?? []).map((s) => s.toUpperCase()));
+      setScreenerStocks((prev) =>
+        prev.length > 0
+          ? mergeStockQuotes(prev, bySym, missingSet, true)
+          : data.stocks
+          ? mergeStockQuotes(data.stocks, bySym, missingSet, true)
+          : [],
+      );
+      setLastUpdatedAt(batch.last_updated ?? data.last_updated ?? new Date().toISOString());
+      setRefreshError(null);
     } catch {
-      // Keep previous overview if polling error
+      setRefreshError(`Could not refresh (${formatTimeHHMM()})`);
     }
   }, []);
 
@@ -49,12 +65,16 @@ export function Dashboard() {
           api.stocks().catch(() => null),
           api.news().catch(() => null),
         ]);
-        if (mkt) setOverview(mkt);
+        if (mkt) {
+          setOverview(mkt);
+          setLastUpdatedAt(mkt.last_updated ?? new Date().toISOString());
+        }
         if (hist?.items) setHistory(hist.items);
         if (stk?.items) setScreenerStocks(stk.items);
+        else if (mkt?.stocks) setScreenerStocks(mkt.stocks);
         if (nws?.items) setNews(nws.items.slice(0, 3));
       } catch {
-        // Fallback gracefully
+        setRefreshError(`Could not refresh (${formatTimeHHMM()})`);
       } finally {
         setLoading(false);
       }
@@ -504,6 +524,11 @@ export function Dashboard() {
             <div className="card-title-group">
               <Filter size={17} className="text-blue-400" />
               <h2 className="card-heading">Stock Screener</h2>
+              <span style={{ fontSize: "11px", color: refreshError ? "#f87171" : "#94a3b8", marginLeft: "6px" }}>
+                {refreshError
+                  ? refreshError
+                  : `Last updated: ${lastUpdatedAt ? formatTimeHHMM(lastUpdatedAt) : "--:--"} PKT${!schedule.marketIsOpen ? " · Closed" : ""}`}
+              </span>
             </div>
             <Link to="/screener" className="view-all-link">View Screener →</Link>
           </div>
@@ -560,6 +585,7 @@ export function Dashboard() {
                   const chgPct = stock.change_pct ?? 0;
                   const isPos = chgPct >= 0;
 
+                  const noData = hasNoQuoteData(stock);
                   return (
                     <tr
                       key={stock.symbol}
@@ -567,13 +593,13 @@ export function Dashboard() {
                       onClick={() => navigate(`/stocks/${stock.symbol}`)}
                     >
                       <td style={{ fontWeight: 700, color: "#ffffff" }}>{stock.symbol}</td>
-                      <td style={{ color: "#cbd5e1" }}>{formatNumber(stock.price)}</td>
+                      <td style={{ color: "#cbd5e1" }}>{noData ? "No data" : formatNumber(stock.price)}</td>
                       <td style={{ color: "#94a3b8", fontSize: "10.5px" }}>
                         {dRsi} / {wRsi} / {mRsi}
                       </td>
                       <td style={{ color: "#cbd5e1" }}>{divAmount}</td>
-                      <td style={{ textAlign: "right", color: isPos ? "#10b981" : "#ef4444", fontWeight: 700 }}>
-                        {isPos ? "+" : ""}{chgPct.toFixed(2)}%
+                      <td style={{ textAlign: "right", color: noData ? "#94a3b8" : isPos ? "#10b981" : "#ef4444", fontWeight: 700 }}>
+                        {noData ? "—" : `${isPos ? "+" : ""}${chgPct.toFixed(2)}%`}
                       </td>
                     </tr>
                   );

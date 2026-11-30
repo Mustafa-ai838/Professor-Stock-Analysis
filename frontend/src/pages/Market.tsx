@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChevronDown, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
-import { api } from "../services/api";
-import type { HistoryResponse, PricePoint, Stock, StockDetail } from "../types";
+import { ApiError, api } from "../services/api";
+import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail } from "../types";
 import { formatNumber, LoadingState } from "../components/ui";
-import { usePolling } from "../hooks/usePolling";
+import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { TradingViewChart } from "../components/chart/TradingViewChart";
 import {
   IndicatorSettingsModal,
@@ -214,7 +214,14 @@ export function Market() {
   const [chartError, setChartError] = useState("");
 
   // Synced SQLite Watchlist state (shared with Main Watchlist)
-  const [watchlistStocks, setWatchlistStocks] = useState<Stock[]>([]);
+  const schedule = useMarketSchedule();
+  const [watchlistStocks, setWatchlistStocks] = useState<(Stock & { unsaved?: boolean })[]>([]);
+  const watchlistStocksRef = useRef<(Stock & { unsaved?: boolean })[]>([]);
+  watchlistStocksRef.current = watchlistStocks;
+  const watchlistLoadSeqRef = useRef(0);
+  const pendingAddSymbolsRef = useRef<Set<string>>(new Set());
+  const authToken = localStorage.getItem("psa_token") ?? "";
+
   const [loadingWatchlist, setLoadingWatchlist] = useState(true);
   const [selectedSector, setSelectedSector] = useState<string>("Any Sector");
   const [sectorMenuOpen, setSectorMenuOpen] = useState(false);
@@ -224,6 +231,8 @@ export function Market() {
   const [addSuggestions, setAddSuggestions] = useState<Stock[]>([]);
   const [addingBusy, setAddingBusy] = useState(false);
   const [wlNotice, setWlNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [lastListUpdated, setLastListUpdated] = useState<string | null>(null);
+  const [listRefreshError, setListRefreshError] = useState<string | null>(null);
 
   // TradingView Indicators & Modals state (cached in localStorage & synced with SQLite)
   const [indicators, setIndicators] = useState<ChartIndicatorsState>(initialSettings.indicators);
@@ -283,44 +292,129 @@ export function Market() {
   }, []);
 
   const loadWatchlist = useCallback(async () => {
+    const seq = ++watchlistLoadSeqRef.current;
     try {
       const data = await api.watchlist();
-      setWatchlistStocks(data.items ?? []);
-    } catch {
-      // keep previous watchlist items if polling momentarily fails
+      if (watchlistLoadSeqRef.current !== seq) return;
+      setWatchlistStocks((prev) => {
+        const unsaved = prev.filter((item) => item.unsaved);
+        const loaded = data.items ?? [];
+        const loadedSet = new Set(loaded.map((s) => s.symbol.toUpperCase()));
+        return [...loaded, ...unsaved.filter((u) => !loadedSet.has(u.symbol.toUpperCase()))];
+      });
+      if (data.last_updated) setLastListUpdated(data.last_updated);
+      setListRefreshError(null);
+    } catch (err) {
+      if (watchlistLoadSeqRef.current !== seq) return;
+      const errTime = formatTimeHHMM();
+      setListRefreshError(
+        err instanceof ApiError && err.status === 401
+          ? `Session expired — please sign in again (${errTime})`
+          : `Could not refresh (${errTime})`,
+      );
     } finally {
-      setLoadingWatchlist(false);
+      if (watchlistLoadSeqRef.current === seq) setLoadingWatchlist(false);
     }
   }, []);
 
-  // Polled live refresh (15s): updates watchlist quotes, active stock quote, and chart candles live
+  // Load saved watchlist from database once on mount or login change; refreshes never alter membership
+  useEffect(() => {
+    setLoadingWatchlist(true);
+    void loadWatchlist();
+  }, [loadWatchlist, authToken]);
+
+  // Unified live refresh (1m while market open, stopped when closed): ONE batched request for header + all site symbols
   const pollLiveData = useCallback(async () => {
-    try {
-      const data = await api.watchlist();
-      setWatchlistStocks(data.items ?? []);
-    } catch {
-      // keep previous watchlist items
-    } finally {
-      setLoadingWatchlist(false);
-    }
+    const currentWl = watchlistStocksRef.current;
+    if (!selectedSymbol && currentWl.length === 0) return;
 
     try {
-      const detail = await api.stock(selectedSymbol);
-      setSelectedDetail(detail);
-    } catch {
-      // keep previous detail
-    }
+      const batch = await api.quotes();
+      const bySymbol = new Map<string, BatchQuoteItem>(
+        (batch.items ?? []).map((q) => [q.symbol.toUpperCase(), q]),
+      );
+      const missingSet = new Set((batch.missing_symbols ?? []).map((s) => s.toUpperCase()));
 
-    try {
-      const res = await api.history(selectedSymbol, timeframe.toUpperCase());
-      if (res.items && res.items.length > 0) {
-        setBars(res.items);
-        setHistoryMeta((prev) => (prev ? { ...prev, last_updated: res.last_updated } : null));
+      setWatchlistStocks((prev) => mergeStockQuotes(prev, bySymbol, missingSet, true));
+
+      const symUpper = selectedSymbol.toUpperCase();
+      const selectedQuote = bySymbol.get(symUpper);
+      const selectedMissing =
+        missingSet.has(symUpper) ||
+        !selectedQuote ||
+        selectedQuote.freshness_status === "UNAVAILABLE" ||
+        !Number.isFinite(selectedQuote.price) ||
+        selectedQuote.price <= 0;
+
+      if (selectedMissing) {
+        setSelectedDetail((prev) => {
+          if (!prev || prev.symbol.toUpperCase() !== symUpper) return prev;
+          return {
+            ...prev,
+            no_data: true,
+            freshness_status: "UNAVAILABLE",
+          };
+        });
+      } else if (selectedQuote) {
+        setSelectedDetail((prev) => {
+          if (!prev || prev.symbol.toUpperCase() !== symUpper) return prev;
+          return {
+            ...prev,
+            price: selectedQuote.price,
+            change: selectedQuote.change !== undefined ? selectedQuote.change : prev.change,
+            change_pct: selectedQuote.change_pct,
+            volume: selectedQuote.volume !== undefined ? selectedQuote.volume : prev.volume,
+            open: selectedQuote.open ?? prev.open,
+            high: selectedQuote.high ?? prev.high,
+            low: selectedQuote.low ?? prev.low,
+            previous_close: selectedQuote.previous_close ?? prev.previous_close,
+            updated_at: selectedQuote.updated_at ?? prev.updated_at,
+            last_traded: selectedQuote.last_traded ?? prev.last_traded,
+            freshness_status: selectedQuote.freshness_status ?? prev.freshness_status,
+            data_source: selectedQuote.data_source ?? prev.data_source,
+            no_data: false,
+          };
+        });
       }
+
+      if (batch.last_updated) {
+        setLastListUpdated(batch.last_updated);
+      } else {
+        setLastListUpdated(new Date().toISOString());
+      }
+      setListRefreshError(null);
     } catch {
-      // keep existing bars
+      setListRefreshError(`Could not refresh (${formatTimeHHMM()})`);
     }
-  }, [selectedSymbol, timeframe]);
+
+    // Refresh chart bars only while market is open, updating only when values changed
+    if (schedule.marketIsOpen) {
+      try {
+        const res = await api.history(selectedSymbol, timeframe.toUpperCase());
+        if (res.items && res.items.length > 0) {
+          setBars((prev) => {
+            if (prev.length === res.items.length && prev.length > 0) {
+              const a = prev[prev.length - 1];
+              const b = res.items[res.items.length - 1];
+              if (
+                a.timestamp === b.timestamp &&
+                a.close === b.close &&
+                a.high === b.high &&
+                a.low === b.low &&
+                a.volume === b.volume
+              ) {
+                return prev;
+              }
+            }
+            return res.items;
+          });
+          setHistoryMeta((prev) => (prev ? { ...prev, last_updated: res.last_updated } : null));
+        }
+      } catch {
+        // Error already surfaced above if quotes also failed
+      }
+    }
+  }, [selectedSymbol, timeframe, schedule.marketIsOpen]);
 
   usePolling(pollLiveData);
 
@@ -348,9 +442,9 @@ export function Market() {
     };
   }, [addQuery]);
 
-  // Auto-dismiss add/remove feedback banner
+  // Auto-dismiss success feedback banner only; never auto-hide errors
   useEffect(() => {
-    if (!wlNotice) return;
+    if (!wlNotice || wlNotice.kind === "error") return;
     const t = window.setTimeout(() => setWlNotice(null), 3200);
     return () => window.clearTimeout(t);
   }, [wlNotice]);
@@ -423,35 +517,88 @@ export function Market() {
 
   async function handleAddWatchlist(symbolToAdd: string) {
     const normalized = symbolToAdd.trim().toUpperCase();
-    if (!normalized || addingBusy) return;
+    if (!normalized) return;
+
+    // Duplicate click / double add never removes an existing stock
+    if (savedSymbolSet.has(normalized)) {
+      setWlNotice({ kind: "success", text: `${normalized} is already in your watchlist.` });
+      setAddQuery("");
+      setAddSuggestions([]);
+      return;
+    }
+
+    if (pendingAddSymbolsRef.current.has(normalized)) return;
+    pendingAddSymbolsRef.current.add(normalized);
     setAddingBusy(true);
     setWlNotice(null);
+
+    const previewStock = addSuggestions.find((s) => s.symbol.toUpperCase() === normalized);
+
     try {
       const res = await api.addWatchlist(normalized);
+      let addedStock: Stock | undefined = res.stock;
+      if (!addedStock) {
+        try {
+          addedStock = await api.stock(normalized);
+        } catch {
+          addedStock = previewStock;
+        }
+      }
+      if (addedStock) {
+        const finalStock = { ...addedStock, unsaved: false };
+        setWatchlistStocks((prev) => {
+          const existingIdx = prev.findIndex((s) => s.symbol.toUpperCase() === normalized);
+          if (existingIdx >= 0) {
+            return prev.map((s, idx) => (idx === existingIdx ? finalStock : s));
+          }
+          return [...prev, finalStock];
+        });
+      }
       setWlNotice({ kind: "success", text: res.message || `${normalized} added to watchlist.` });
       setAddQuery("");
       setAddSuggestions([]);
-      await loadWatchlist();
     } catch (err) {
-      setWlNotice({
-        kind: "error",
-        text: err instanceof Error ? err.message : `Could not add ${normalized}.`,
-      });
+      if (err instanceof ApiError && err.status === 409) {
+        setWlNotice({ kind: "success", text: `${normalized} is already in your watchlist.` });
+        setAddQuery("");
+        setAddSuggestions([]);
+      } else {
+        const errMsg = err instanceof Error ? err.message : `Could not add ${normalized}.`;
+        // If DB write failed (not a 404 nonexistent symbol), show clear error and do NOT silently drop it from screen
+        if (!(err instanceof ApiError && err.status === 404) && previewStock) {
+          setWatchlistStocks((prev) =>
+            prev.some((s) => s.symbol.toUpperCase() === normalized)
+              ? prev
+              : [...prev, { ...previewStock, unsaved: true }],
+          );
+          setWlNotice({ kind: "error", text: `Database save failed for ${normalized}: ${errMsg}` });
+        } else {
+          setWlNotice({ kind: "error", text: errMsg });
+        }
+      }
     } finally {
-      setAddingBusy(false);
+      pendingAddSymbolsRef.current.delete(normalized);
+      setAddingBusy(pendingAddSymbolsRef.current.size > 0);
     }
   }
 
   async function handleRemoveWatchlist(symbolToRemove: string) {
+    const normalized = symbolToRemove.trim().toUpperCase();
     setWlNotice(null);
+    const localItem = watchlistStocksRef.current.find((s) => s.symbol.toUpperCase() === normalized);
+    if (localItem?.unsaved) {
+      setWatchlistStocks((prev) => prev.filter((s) => s.symbol.toUpperCase() !== normalized));
+      setWlNotice({ kind: "success", text: `${normalized} removed.` });
+      return;
+    }
     try {
-      const res = await api.removeWatchlist(symbolToRemove);
-      setWlNotice({ kind: "success", text: res.message || `${symbolToRemove} removed.` });
-      await loadWatchlist();
+      const res = await api.removeWatchlist(normalized);
+      setWatchlistStocks((prev) => prev.filter((s) => s.symbol.toUpperCase() !== normalized));
+      setWlNotice({ kind: "success", text: res.message || `${normalized} removed.` });
     } catch (err) {
       setWlNotice({
         kind: "error",
-        text: err instanceof Error ? err.message : `Could not remove ${symbolToRemove}.`,
+        text: err instanceof Error ? err.message : `Could not remove ${normalized}.`,
       });
     }
   }
@@ -622,13 +769,27 @@ export function Market() {
               {activeStock.name} · {timeframe} · PSX
             </span>
             <div className="tv-price-inline">
-              <strong className="tv-live-price">{formatNumber(activeStock.price)}</strong>
-              <span className={`tv-price-change ${isPositive ? "tv-up" : "tv-down"}`}>
-                {isPositive ? "+" : ""}
-                {activeStock.change.toFixed(2)} ({isPositive ? "+" : ""}
-                {activeStock.change_pct.toFixed(2)}%)
-              </span>
+              {hasNoQuoteData(activeStock) ? (
+                <>
+                  <strong className="tv-live-price">No data</strong>
+                  <span className="tv-price-change">—</span>
+                </>
+              ) : (
+                <>
+                  <strong className="tv-live-price">{formatNumber(activeStock.price)}</strong>
+                  <span className={`tv-price-change ${isPositive ? "tv-up" : "tv-down"}`}>
+                    {isPositive ? "+" : ""}
+                    {activeStock.change.toFixed(2)} ({isPositive ? "+" : ""}
+                    {activeStock.change_pct.toFixed(2)}%)
+                  </span>
+                </>
+              )}
             </div>
+            {listRefreshError && (
+              <span className="tv-wl-error-chip" title={listRefreshError}>
+                {listRefreshError}
+              </span>
+            )}
             {isSimulatedIntraday && (
               <span
                 className="tv-simulated-badge"
@@ -714,6 +875,18 @@ export function Market() {
               ? watchlistStocks.length
               : `${filteredWatchlist.length} / ${watchlistStocks.length}`}
           </span>
+        </div>
+
+        <div className={`tv-wl-status-meta ${listRefreshError ? "is-error" : ""}`}>
+          {listRefreshError ? (
+            <span>{listRefreshError}</span>
+          ) : (
+            <span>
+              Last updated:{" "}
+              {lastListUpdated ? formatTimeHHMM(lastListUpdated) : "--:--"} PKT
+              {!schedule.marketIsOpen ? " · Market closed" : ""}
+            </span>
+          )}
         </div>
 
         {/* Find & Add Stock Bar (works identically to Main Watchlist) */}
@@ -863,7 +1036,7 @@ export function Market() {
           <span />
         </div>
 
-        <div className="tv-wl-rows">
+        <div className={`tv-wl-rows ${listRefreshError ? "is-stale" : ""}`}>
           {loadingWatchlist && watchlistStocks.length === 0 ? (
             <div className="tv-wl-empty">Loading saved watchlist…</div>
           ) : (
@@ -901,10 +1074,11 @@ export function Market() {
                     </button>
                     <span className="tv-wl-sym">{stk.symbol}</span>
                   </span>
-                  <span className="tv-wl-last">{formatNumber(stk.price)}</span>
-                  <span className={`tv-wl-chg ${pos ? "tv-up" : "tv-down"}`}>
-                    {pos ? "+" : ""}
-                    {stk.change_pct.toFixed(2)}%
+                  <span className="tv-wl-last">
+                    {hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}
+                  </span>
+                  <span className={`tv-wl-chg ${hasNoQuoteData(stk) ? "" : pos ? "tv-up" : "tv-down"}`}>
+                    {hasNoQuoteData(stk) ? "—" : `${pos ? "+" : ""}${stk.change_pct.toFixed(2)}%`}
                   </span>
                   <button
                     type="button"

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -15,6 +15,7 @@ import {
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { formatNumber } from "./ui";
 import { api } from "../services/api";
+import { formatTimeHHMM, refreshMarketSchedule, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import type { MarketOverview, Stock } from "../types";
 
 const navItems = [
@@ -31,9 +32,8 @@ const navItems = [
 ];
 
 export function Layout() {
-  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
-  const [dataStatus, setDataStatus] = useState("DATA UNAVAILABLE");
-  const [marketStatus, setMarketStatus] = useState("DATA UNAVAILABLE");
+  const schedule = useMarketSchedule();
+  const [headerRefreshFailedAt, setHeaderRefreshFailedAt] = useState<string | null>(null);
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Stock[]>([]);
@@ -42,27 +42,38 @@ export function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  useEffect(() => {
-    let active = true;
-    api.health()
-      .then((health) => {
-        if (!active) return;
-        setApiOnline(true);
-        const raw = health.market_data_status ?? (health.data_source === "DEMO" ? "DEMO DATA" : "DATA UNAVAILABLE");
-        const displayLabel = raw === "DELAYED" ? "LIVE (PSX)" : raw;
-        setDataStatus(displayLabel);
-        setMarketStatus(health.market_status ?? "DATA UNAVAILABLE");
-      })
-      .catch(() => { if (active) setApiOnline(false); });
+  const isChartPage = location.pathname === "/chart" || location.pathname === "/market";
 
-    api.overview()
-      .then((data) => {
-        if (active) setOverview(data);
-      })
-      .catch(() => {});
+  const refreshHeader = useCallback(async () => {
+    const nextSchedule = await refreshMarketSchedule(true);
+    if (isChartPage) {
+      setHeaderRefreshFailedAt(nextSchedule.apiOnline === false ? formatTimeHHMM() : null);
+      return;
+    }
+    try {
+      const data = await api.overview();
+      setOverview(data);
+      setHeaderRefreshFailedAt(nextSchedule.apiOnline === false ? formatTimeHHMM() : null);
+    } catch {
+      setHeaderRefreshFailedAt(formatTimeHHMM());
+    }
+  }, [isChartPage]);
 
-    return () => { active = false; };
-  }, []);
+  usePolling(refreshHeader);
+
+  const apiOnline = schedule.apiOnline;
+  const dataStatus = schedule.dataStatus;
+  const marketStatus = schedule.marketStatus;
+  const statusPillOnline = Boolean(apiOnline) && !headerRefreshFailedAt;
+  const statusPillLabel = headerRefreshFailedAt
+    ? `Could not refresh · ${headerRefreshFailedAt}`
+    : apiOnline
+    ? schedule.marketIsOpen
+      ? dataStatus
+      : `${dataStatus} · CLOSED`
+    : apiOnline === false
+    ? "API Offline"
+    : "Connecting";
 
   useEffect(() => {
     if (query.trim().length < 1) { setMatches([]); return; }
@@ -79,8 +90,6 @@ export function Layout() {
     setAccount(null);
     navigate("/");
   }
-
-  const isChartPage = location.pathname === "/chart" || location.pathname === "/market";
 
   if (isChartPage) {
     return (
@@ -124,11 +133,11 @@ export function Layout() {
 
           <div className="topbar-actions">
             <div
-              className={`tv-status-pill ${apiOnline ? "online" : "offline"}`}
-              title="PSX Market Live Feed · Auto-refreshing every 15s"
+              className={`tv-status-pill ${statusPillOnline ? "online" : "offline"}`}
+              title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}
             >
               <span />
-              {apiOnline ? dataStatus : apiOnline === false ? "API Offline" : "Connecting"}
+              {statusPillLabel}
             </div>
             <Link to="/settings" className="icon-button tv-light-icon-btn" title="Settings">
               <Settings size={16} />
@@ -192,11 +201,11 @@ export function Layout() {
         {/* Topbar right actions */}
         <div className="topbar-actions">
           <div
-            className={`api-status ${apiOnline ? "online" : apiOnline === false ? "offline" : ""}`}
-            title="PSX Market Live Feed · Auto-refreshing every 15s"
+            className={`api-status ${statusPillOnline ? "online" : apiOnline === false || headerRefreshFailedAt ? "offline" : ""}`}
+            title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}
           >
             <span />
-            {apiOnline ? dataStatus : apiOnline === false ? "API Offline" : "Connecting"}
+            {statusPillLabel}
           </div>
           <Link to="/settings" className="icon-button" title="Settings">
             <Settings size={16} />

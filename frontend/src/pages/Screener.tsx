@@ -17,8 +17,9 @@ import {
   Search,
 } from "lucide-react";
 import { ErrorState, LoadingState, formatNumber } from "../components/ui";
+import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { api, ApiError } from "../services/api";
-import type { ScreenerResponse, Stock } from "../types";
+import type { BatchQuoteItem, ScreenerResponse, Stock } from "../types";
 
 type TimeframeOption = "daily" | "weekly" | "monthly";
 
@@ -146,10 +147,17 @@ export function Screener() {
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
   const tfMenuRef = useRef<HTMLDivElement>(null);
 
+  const schedule = useMarketSchedule();
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [lastQuotesUpdated, setLastQuotesUpdated] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusMessage, setStatusMessage] = useState("");
+
+  const dataRef = useRef<ScreenerResponse | null>(null);
+  dataRef.current = data;
+  const visibleSymbolsRef = useRef<string[]>([]);
 
   const navigate = useNavigate();
 
@@ -259,6 +267,8 @@ export function Screener() {
         const params = buildQueryParams(source, activeSort, activeOrder, page, size);
         const result = await api.screener(params);
         setData(result);
+        setLastQuotesUpdated(result.last_updated ?? new Date().toISOString());
+        setRefreshError(null);
       } catch (err) {
         setData(null);
         setError(err instanceof ApiError ? err.message : "Failed to load screener data.");
@@ -272,6 +282,87 @@ export function Screener() {
   useEffect(() => {
     void runScreener(applied, sortBy, order, currentPage, pageSize);
   }, [applied, sortBy, order, currentPage, pageSize, runScreener]);
+
+  // Refresh ALL site symbols across all pages & sectors in ONE batched request (1m while market open, stopped when closed)
+  // Preserves scroll position, selected sector, active filters, sort order, and page number
+  const refreshVisibleQuotes = useCallback(async () => {
+    if (!dataRef.current || dataRef.current.items.length === 0) return;
+    try {
+      const batch = await api.quotes();
+      const bySym = new Map<string, BatchQuoteItem>(
+        (batch.items ?? []).map((q) => [q.symbol.toUpperCase(), q]),
+      );
+      const missingSet = new Set((batch.missing_symbols ?? []).map((s) => s.toUpperCase()));
+      setData((prev) => {
+        if (!prev) return prev;
+        let changed = false;
+        const isDaily = (prev.timeframe ?? "daily") === "daily";
+        const nextItems = prev.items.map((item) => {
+          const sym = item.symbol.toUpperCase();
+          const q = bySym.get(sym);
+          const isUnavailable =
+            missingSet.has(sym) ||
+            !q ||
+            q.freshness_status === "UNAVAILABLE" ||
+            !Number.isFinite(q.price) ||
+            q.price <= 0;
+
+          if (isUnavailable) {
+            if (item.no_data && item.freshness_status === "UNAVAILABLE") return item;
+            changed = true;
+            return {
+              ...item,
+              no_data: true,
+              freshness_status: "UNAVAILABLE" as const,
+            };
+          }
+
+          const nextPrice = isDaily ? q.price : item.price;
+          const nextPct = isDaily ? q.change_pct : item.change_pct;
+          const nextVol = isDaily ? (q.volume ?? item.volume) : item.volume;
+          const nextChg = isDaily ? (q.change ?? item.change) : item.change;
+          if (
+            !item.no_data &&
+            item.price === nextPrice &&
+            item.spot_price === q.price &&
+            item.change_pct === nextPct &&
+            item.volume === nextVol &&
+            item.updated_at === (q.updated_at ?? item.updated_at) &&
+            item.freshness_status === (q.freshness_status ?? item.freshness_status)
+          ) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            spot_price: q.price,
+            daily_price: q.price,
+            price: nextPrice,
+            change: nextChg,
+            change_pct: nextPct,
+            volume: nextVol,
+            updated_at: q.updated_at ?? item.updated_at,
+            freshness_status: q.freshness_status ?? item.freshness_status,
+            no_data: false,
+          };
+        });
+        if (!changed && prev.last_updated === (batch.last_updated ?? prev.last_updated)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          items: changed ? nextItems : prev.items,
+          last_updated: batch.last_updated ?? prev.last_updated,
+        };
+      });
+      setLastQuotesUpdated(batch.last_updated ?? new Date().toISOString());
+      setRefreshError(null);
+    } catch {
+      setRefreshError(`Could not refresh (${formatTimeHHMM()})`);
+    }
+  }, []);
+
+  usePolling(refreshVisibleQuotes);
 
   const handleTimeframeSelect = (nextTf: TimeframeOption) => {
     setTfMenuOpen(false);
@@ -385,6 +476,7 @@ export function Screener() {
     const startIdx = (safePage - 1) * pageSize;
     return items.slice(startIdx, startIdx + pageSize);
   }, [items, safePage, pageSize]);
+  visibleSymbolsRef.current = paginatedItems.map((s) => s.symbol);
 
   const startNum = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endNum = Math.min(safePage * pageSize, totalItems);
@@ -670,14 +762,14 @@ export function Screener() {
             <span className="screener-active-tf-pill">{activeTfMeta.priceLabel}</span>
           </div>
           <div className="results-meta-timestamp">
-            <span>
-              Last Updated:{" "}
-              {data?.last_updated
-                ? new Intl.DateTimeFormat("en-PK", { timeStyle: "medium", timeZone: "Asia/Karachi" }).format(
-                    new Date(data.last_updated),
-                  )
-                : "PSX Lens"}
-            </span>
+            {refreshError ? (
+              <span className="screener-refresh-error">{refreshError}</span>
+            ) : (
+              <span>
+                Last updated: {formatTimeHHMM(lastQuotesUpdated ?? data?.last_updated)} PKT
+                {!schedule.marketIsOpen ? " · Market closed" : ""}
+              </span>
+            )}
             <button
               type="button"
               className="refresh-icon-btn"
@@ -761,11 +853,20 @@ export function Screener() {
                       {/* 3. Stock Price (Monthly / Weekly / Daily responsive) */}
                       <td>
                         <div className="screener-price-cell-wrap">
-                          <span className="price-cell">Rs. {formatNumber(stock.price)}</span>
-                          <span className={`screener-chg-sub ${positive ? "pos" : "neg"}`}>
-                            {positive ? "+" : ""}
-                            {stock.change_pct.toFixed(2)}%
-                          </span>
+                          {hasNoQuoteData(stock) ? (
+                            <>
+                              <span className="price-cell muted">No data</span>
+                              <span className="screener-chg-sub">—</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="price-cell">Rs. {formatNumber(stock.price)}</span>
+                              <span className={`screener-chg-sub ${positive ? "pos" : "neg"}`}>
+                                {positive ? "+" : ""}
+                                {stock.change_pct.toFixed(2)}%
+                              </span>
+                            </>
+                          )}
                         </div>
                       </td>
 

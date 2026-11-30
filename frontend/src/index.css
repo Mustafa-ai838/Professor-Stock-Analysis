@@ -4475,3 +4475,38 @@ select option { background: #0d1a2a; }
   box-shadow: 0 0 0 2px #2962ff;
 }
 
+.tv-wl-status-meta {
+  padding: 4px 12px;
+  font-size: 11px;
+  color: #787b86;
+  background: #f8f9fd;
+  border-bottom: 1px solid #e0e3eb;
+}
+
+.tv-wl-status-meta.is-error {
+  color: #dc2626;
+  background: #fef2f2;
+  font-weight: 500;
+}
+
+.tv-wl-error-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 4px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.tv-wl-rows.is-stale {
+  opacity: 0.72;
+}
+
+.screener-refresh-error {
+  color: #f87171;
+  font-weight: 600;
+}
+
+

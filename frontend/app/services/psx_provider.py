@@ -3,12 +3,14 @@
 import math
 import os
 import random
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urljoin
 
 from .cache import CacheResult, market_data_cache
+from .config import MarketDataConfig, market_data_config
 from .indicators import calculate_indicators
 from .provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
 from .provider_http import ProviderHttpClient
@@ -52,11 +54,12 @@ class PSXLensProviderAdapter:
 
     source = "PSX_LENS"
 
-    def __init__(self, http_client: ProviderHttpClient | None = None):
+    def __init__(self, http_client: ProviderHttpClient | None = None, config: MarketDataConfig = market_data_config):
         self.base_url = os.getenv("PSXLENS_API_BASE_URL", "https://api.psxlens.com").strip().rstrip("/")
         if not self.base_url.startswith("https://"):
             raise RuntimeError("PSXLENS_API_BASE_URL must use HTTPS.")
         self._http = http_client or ProviderHttpClient()
+        self._config = config
 
     def _url(self, path: str, params: dict[str, str | int] | None = None) -> str:
         url = urljoin(self.base_url + "/", path.lstrip("/"))
@@ -153,20 +156,33 @@ class PSXLensProviderAdapter:
             raise ProviderUnavailable("PSX Lens returned an invalid market status.")
         return data, result
 
+    def _is_effective_market_open(self, upstream_is_open: bool) -> bool:
+        has_custom_hours = (
+            self._config.market_open_time,
+            self._config.market_close_time,
+            self._config.market_trading_days,
+        ) != ("09:30", "15:30", (0, 1, 2, 3, 4))
+        if has_custom_hours:
+            return self._config.is_market_open_now()
+        return bool(upstream_is_open)
+
     def health_status(self) -> dict:
         try:
             freshness = self.get_freshness()
             status, status_cache = self._market_status()
             cache_status = "STALE" if "STALE" in {freshness["cache_status"], status_cache.cache_status} else freshness["cache_status"]
+            is_open = self._is_effective_market_open(bool(status["is_open"]))
             return {
                 "data_status": "STALE" if cache_status == "STALE" else freshness["freshness_status"],
-                "market_status": "MARKET OPEN" if status["is_open"] else "MARKET CLOSED",
+                "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+                "market_is_open": is_open,
                 "last_updated": freshness["last_updated"],
             }
         except DataUnavailable:
             return {
                 "data_status": "DATA UNAVAILABLE",
                 "market_status": "DATA UNAVAILABLE",
+                "market_is_open": self._config.is_market_open_now(),
                 "last_updated": None,
             }
 
@@ -292,36 +308,50 @@ class PSXLensProviderAdapter:
 
     def _load_bundle(self) -> dict:
         freshness = self.get_freshness()
-        summary, summary_cache = self._cached_payload(
-            "market-summary",
-            "quote",
-            "/v1/market/summary",
-            timestamp=lambda value: _timestamp(value.get("status", {}).get("now"))
-            if isinstance(value.get("status"), dict) else None,
-        )
-        board, board_cache = self._cached_payload(
-            "market-board",
-            "quote",
-            "/v1/market/board",
-            timestamp=_market_time,
-        )
-        sector_board, sector_cache = self._cached_payload(
-            "sector-board",
-            "sector",
-            "/v1/sectors/board",
-            timestamp=lambda value: _timestamp(
-                next(
-                    (
-                        item.get("updated_at")
-                        for item in value.get("data", [])
-                        if isinstance(item, dict) and item.get("updated_at")
-                    ),
-                    None,
-                )
-            ),
-        )
-        screener, screener_cache = self._screener_payload(freshness)
-        market_status, status_cache = self._market_status()
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            f_summary = pool.submit(
+                self._cached_payload,
+                "market-summary",
+                "quote",
+                "/v1/market/summary",
+                None,
+                lambda value: _timestamp(value.get("status", {}).get("now"))
+                if isinstance(value.get("status"), dict) else None,
+            )
+            f_board = pool.submit(
+                self._cached_payload,
+                "market-board",
+                "quote",
+                "/v1/market/board",
+                None,
+                _market_time,
+            )
+            f_sector = pool.submit(
+                self._cached_payload,
+                "sector-board",
+                "sector",
+                "/v1/sectors/board",
+                None,
+                lambda value: _timestamp(
+                    next(
+                        (
+                            item.get("updated_at")
+                            for item in value.get("data", [])
+                            if isinstance(item, dict) and item.get("updated_at")
+                        ),
+                        None,
+                    )
+                ),
+            )
+            f_screener = pool.submit(self._screener_payload, freshness)
+            f_status = pool.submit(self._market_status)
+
+            summary, summary_cache = f_summary.result()
+            board, board_cache = f_board.result()
+            sector_board, sector_cache = f_sector.result()
+            screener, screener_cache = f_screener.result()
+            market_status, status_cache = f_status.result()
+
         last_updated = _market_time(board) or freshness["last_updated"]
         rows = self._normalize_stocks(summary, screener, last_updated)
         freshness_status = freshness["freshness_status"]
@@ -479,6 +509,129 @@ class PSXLensProviderAdapter:
             "last_updated": bundle["last_updated"],
             "freshness_status": bundle["freshness_status"],
             "cache_status": bundle["cache_status"],
+        }
+
+    def batch_quotes(self, symbols: list[str] | None = None) -> dict:
+        """Fetch quotes for requested symbols or the entire site catalog in ONE batched upstream request."""
+        requested = [s.strip().upper() for s in (symbols or []) if isinstance(s, str) and s.strip()]
+        requested_set = set(requested)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_quotes = pool.submit(
+                self._cached_payload,
+                "quotes-batch",
+                "quote",
+                "/v1/quotes",
+                None,
+                lambda value: _timestamp(
+                    next(
+                        (
+                            item.get("timestamp")
+                            for item in value.get("data", [])
+                            if isinstance(item, dict) and item.get("timestamp")
+                        ),
+                        None,
+                    )
+                ),
+            )
+            f_freshness = pool.submit(self.get_freshness)
+            f_status = pool.submit(self._market_status)
+            f_bundle = pool.submit(self._market_bundle) if not requested else None
+
+            payload, result = f_quotes.result()
+            freshness = f_freshness.result()
+            market_status, status_cache = f_status.result()
+            bundle = f_bundle.result() if f_bundle is not None else None
+
+        catalog_symbols = (
+            [str(s["symbol"]).upper() for s in bundle["stocks"] if isinstance(s, dict) and s.get("symbol")]
+            if bundle is not None
+            else []
+        )
+        target_symbols = requested if requested else catalog_symbols
+        target_set = requested_set if requested else set(catalog_symbols)
+
+        raw_rows = payload.get("data")
+        if not isinstance(raw_rows, list):
+            raise ProviderUnavailable("PSX Lens quotes response is missing its data list.")
+
+        by_symbol: dict[str, dict] = {}
+        timestamps: list[str] = []
+        for item in raw_rows:
+            if not isinstance(item, dict):
+                continue
+            sym = item.get("symbol")
+            if not isinstance(sym, str) or not sym.strip():
+                continue
+            sym_upper = sym.strip().upper()
+            if target_set and sym_upper not in target_set:
+                continue
+            price = _number(item.get("price"))
+            if price is None or price <= 0:
+                continue
+            prev_close = _number(item.get("previous_close")) or _number(item.get("ldcp"))
+            change = _number(item.get("change"))
+            change_pct = _number(item.get("change_pct"))
+            if change_pct is None:
+                if change is not None and prev_close and prev_close > 0:
+                    change_pct = round((change / prev_close) * 100, 2)
+                elif prev_close and prev_close > 0:
+                    change = round(price - prev_close, 2)
+                    change_pct = round((change / prev_close) * 100, 2)
+                else:
+                    change_pct = 0.0
+            if change is None and prev_close is not None:
+                change = round(price - prev_close, 2)
+            updated_at = _timestamp(item.get("timestamp")) or _timestamp(item.get("as_of"))
+            if updated_at:
+                timestamps.append(updated_at)
+            quote_freshness = item.get("freshness")
+            q_status = (
+                quote_freshness.get("status")
+                if isinstance(quote_freshness, dict)
+                else item.get("status")
+            )
+            row_freshness = self._freshness_status(q_status, result.cache_status)
+            if freshness["freshness_status"] == "STALE":
+                row_freshness = "STALE"
+            by_symbol[sym_upper] = {
+                "symbol": sym_upper,
+                "price": price,
+                "change": change,
+                "change_pct": change_pct,
+                "volume": _integer(item.get("volume")),
+                "open": _number(item.get("open")),
+                "high": _number(item.get("high")),
+                "low": _number(item.get("low")),
+                "previous_close": prev_close,
+                "high_52w": _number(item.get("high_52")),
+                "low_52w": _number(item.get("low_52")),
+                "last_traded": item.get("last_traded"),
+                "updated_at": updated_at,
+                "freshness_status": row_freshness,
+                "data_source": self.source,
+            }
+
+        ordered_items = (
+            [by_symbol[s] for s in target_symbols if s in by_symbol]
+            if target_symbols
+            else [by_symbol[s] for s in sorted(by_symbol)]
+        )
+        missing = [s for s in target_symbols if s not in by_symbol] if target_symbols else []
+        is_open = self._is_effective_market_open(bool(market_status.get("is_open")))
+        cache_status = "STALE" if "STALE" in {result.cache_status, status_cache.cache_status} else result.cache_status
+        last_updated = max(timestamps) if timestamps else freshness.get("last_updated")
+        freshness_status = "STALE" if cache_status == "STALE" else freshness.get("freshness_status", "DELAYED")
+        return {
+            "items": ordered_items,
+            "missing_symbols": missing,
+            "total_catalog": len(target_symbols) if target_symbols else len(ordered_items),
+            "data_source": self.source,
+            "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+            "market_is_open": is_open,
+            "last_updated": last_updated,
+            "freshness_status": freshness_status,
+            "cache_status": cache_status,
         }
 
     def stock_detail(self, symbol: str) -> dict:
@@ -997,12 +1150,14 @@ class PSXLensProviderAdapter:
             sym = stock["symbol"]
             tf = tf_map.get(sym)
             spot_price = stock["price"]
-            daily_price = tf["daily_price"] if tf else spot_price
+            spot_change = raw_stock.get("change")
+            spot_change_pct = raw_stock["change_pct"]
+            spot_volume = raw_stock.get("volume")
             weekly_price = tf["weekly_price"] if tf else spot_price
             monthly_price = tf["monthly_price"] if tf else spot_price
 
             stock["spot_price"] = spot_price
-            stock["daily_price"] = daily_price
+            stock["daily_price"] = spot_price
             stock["weekly_price"] = weekly_price
             stock["monthly_price"] = monthly_price
 
@@ -1013,21 +1168,22 @@ class PSXLensProviderAdapter:
 
             if timeframe == "weekly":
                 stock["price"] = weekly_price
-                stock["change"] = tf["weekly_change"] if tf else stock.get("change")
-                stock["change_pct"] = tf["weekly_change_pct"] if tf else stock["change_pct"]
-                stock["volume"] = tf["weekly_volume"] if tf else stock.get("volume")
+                stock["change"] = tf["weekly_change"] if tf else spot_change
+                stock["change_pct"] = tf["weekly_change_pct"] if tf else spot_change_pct
+                stock["volume"] = tf["weekly_volume"] if tf else spot_volume
                 stock["rsi"] = stock["rsi_weekly"]
             elif timeframe == "monthly":
                 stock["price"] = monthly_price
-                stock["change"] = tf["monthly_change"] if tf else stock.get("change")
-                stock["change_pct"] = tf["monthly_change_pct"] if tf else stock["change_pct"]
-                stock["volume"] = tf["monthly_volume"] if tf else stock.get("volume")
+                stock["change"] = tf["monthly_change"] if tf else spot_change
+                stock["change_pct"] = tf["monthly_change_pct"] if tf else spot_change_pct
+                stock["volume"] = tf["monthly_volume"] if tf else spot_volume
                 stock["rsi"] = stock["rsi_monthly"]
             else:
-                stock["price"] = daily_price
-                stock["change"] = tf["daily_change"] if tf else stock.get("change")
-                stock["change_pct"] = tf["daily_change_pct"] if tf else stock["change_pct"]
-                stock["volume"] = tf["daily_volume"] if tf else stock.get("volume")
+                # Daily mode must always expose live/delayed market quotes, never 4h-cached prices
+                stock["price"] = spot_price
+                stock["change"] = spot_change
+                stock["change_pct"] = spot_change_pct
+                stock["volume"] = spot_volume
                 stock["rsi"] = stock["rsi_daily"]
 
             stock["timeframe"] = timeframe

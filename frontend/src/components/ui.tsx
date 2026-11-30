@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowDownRight, ArrowUpRight, LoaderCircle, Search } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { PropsWithChildren, ReactNode } from "react";
+import { hasNoQuoteData } from "../hooks/usePolling";
 import type { Stock } from "../types";
 
 export function formatMarketTimestamp(value: string) {
@@ -117,18 +118,23 @@ export function StockTable({ stocks, action }: { stocks: Stock[]; action?: (stoc
       <table>
         <thead><tr><th>Symbol</th><th>Company</th><th>Sector</th><th className="number">Price (PKR)</th><th className="number">Change</th><th className="number">Volume</th><th className="number">Market cap</th>{action && <th className="number">Action</th>}</tr></thead>
         <tbody>
-          {stocks.map((stock) => (
-            <tr key={stock.symbol}>
-              <td><Link className="symbol-link" to={`/stocks/${stock.symbol}`}>{stock.symbol}</Link></td>
-              <td className="company-cell">{stock.name}</td>
-              <td><span className="sector-tag">{stock.sector}</span></td>
-              <td className="number">{formatNumber(stock.price)}</td>
-              <td className={`number ${stock.change_pct >= 0 ? "positive" : "negative"}`}>{stock.change_pct >= 0 ? "+" : ""}{stock.change_pct.toFixed(2)}%</td>
-              <td className="number">{stock.volume == null ? "—" : formatCompact(stock.volume)}</td>
-              <td className="number">{stock.market_cap == null ? "—" : formatCompact(stock.market_cap)}</td>
-              {action && <td className="number">{action(stock)}</td>}
-            </tr>
-          ))}
+          {stocks.map((stock) => {
+            const noData = hasNoQuoteData(stock);
+            return (
+              <tr key={stock.symbol}>
+                <td><Link className="symbol-link" to={`/stocks/${stock.symbol}`}>{stock.symbol}</Link></td>
+                <td className="company-cell">{stock.name}</td>
+                <td><span className="sector-tag">{stock.sector}</span></td>
+                <td className="number">{noData ? "No data" : formatNumber(stock.price)}</td>
+                <td className={`number ${noData ? "" : stock.change_pct >= 0 ? "positive" : "negative"}`}>
+                  {noData ? "—" : `${stock.change_pct >= 0 ? "+" : ""}${stock.change_pct.toFixed(2)}%`}
+                </td>
+                <td className="number">{stock.volume == null ? "—" : formatCompact(stock.volume)}</td>
+                <td className="number">{stock.market_cap == null ? "—" : formatCompact(stock.market_cap)}</td>
+                {action && <td className="number">{action(stock)}</td>}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

@@ -6,7 +6,12 @@ from sqlalchemy.orm import sessionmaker
 from .base import Base
 
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+DATABASE_URL = (
+    os.getenv("DATABASE_URL")
+    or os.getenv("POSTGRES_URL")
+    or os.getenv("POSTGRES_PRISMA_URL")
+    or os.getenv("SUPABASE_DB_URL")
+)
 if not DATABASE_URL:
     if os.getenv("VERCEL"):
         DATABASE_URL = "sqlite:////tmp/professor_stocks.db"

@@ -165,6 +165,7 @@ def _rsi(closes: list[float]) -> float | None:
 @router.get("/health")
 def health(db: Session = Depends(get_db)):
     db.execute(select(1))
+    market_hours = market_data_config.market_hours_dict()
     if _uses_psx_lens():
         status = provider.health_status()
         return {
@@ -172,13 +173,19 @@ def health(db: Session = Depends(get_db)):
             "data_source": provider.source,
             "market_data_status": status["data_status"],
             "market_status": status["market_status"],
+            "market_is_open": bool(status.get("market_is_open")),
+            "market_hours": market_hours,
             "last_updated": status["last_updated"],
             "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
         }
     latest_update = db.scalar(select(func.max(Stock.updated_at)))
+    is_open = market_data_config.is_market_open_now()
     return {
         "status": "ok",
         "data_source": provider.source,
+        "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+        "market_is_open": is_open,
+        "market_hours": market_hours,
         "last_updated": _utc_iso(latest_update) if latest_update is not None else None,
         "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
     }
@@ -252,6 +259,39 @@ def market_overview(db: Session = Depends(get_db)):
         }
 
     return _cached_response("quotes:market-overview", "quote", load_overview)
+
+
+@router.get("/quotes")
+def batch_quotes(
+    symbols: str = "",
+    db: Session = Depends(get_db),
+):
+    requested = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    if _uses_psx_lens():
+        try:
+            return provider.batch_quotes(requested or None)
+        except DataUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    statement = select(Stock).options(joinedload(Stock.sector)).order_by(Stock.symbol)
+    if requested:
+        statement = statement.where(Stock.symbol.in_(requested))
+    rows = db.scalars(statement).all()
+    by_symbol = {row.symbol.upper(): _stock_dict(row) for row in rows}
+    ordered = [by_symbol[s] for s in requested if s in by_symbol] if requested else list(by_symbol.values())
+    missing = [s for s in requested if s not in by_symbol] if requested else []
+    is_open = market_data_config.is_market_open_now()
+    last_updated = _latest_updated(rows)
+    return {
+        "items": ordered,
+        "missing_symbols": missing,
+        "data_source": provider.source,
+        "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+        "market_is_open": is_open,
+        "last_updated": last_updated,
+        "freshness_status": "DEMO",
+        "cache_status": "BYPASS",
+    }
 
 
 @router.get("/stocks")
@@ -702,6 +742,62 @@ def save_screener_settings(
     return {"message": "Screener settings saved."}
 
 
+DEFAULT_WATCHLIST_SEEDS = [
+    ("MTL", "Millat Tractors Limited", "Automobile Assembler"),
+    ("PPL", "Pakistan Petroleum Limited", "Oil & Gas Exploration Companies"),
+    ("TPLT", "TPL Trakker Limited", "Technology & Communication"),
+    ("TPL", "TPL Corp Limited", "Technology & Communication"),
+    ("HBL", "Habib Bank Limited", "Commercial Banks"),
+    ("MCB", "MCB Bank Limited", "Commercial Banks"),
+    ("UBL", "United Bank Limited", "Commercial Banks"),
+    ("MEBL", "Meezan Bank Limited", "Commercial Banks"),
+    ("OGDC", "Oil & Gas Development Company Limited", "Oil & Gas Exploration Companies"),
+    ("POL", "Pakistan Oilfields Limited", "Oil & Gas Exploration Companies"),
+    ("HUBC", "The Hub Power Company Limited", "Power Generation & Distribution"),
+    ("PSO", "Pakistan State Oil Company Limited", "Oil & Gas Marketing Companies"),
+    ("LUCK", "Lucky Cement Limited", "Cement"),
+    ("FCCL", "Fauji Cement Company Limited", "Cement"),
+    ("FFC", "Fauji Fertilizer Company Limited", "Fertilizer"),
+    ("EFERT", "Engro Fertilizers Limited", "Fertilizer"),
+    ("SYS", "Systems Limited", "Technology & Communication"),
+    ("TRG", "TRG Pakistan Limited", "Technology & Communication"),
+]
+
+
+def _seed_guest_watchlist_psxlens(db: Session, user_id: int) -> None:
+    """Seed initial guest watchlist once when a fresh PSX Lens DB is created."""
+    existing_count = db.scalar(
+        select(func.count(WatchlistStock.id)).where(WatchlistStock.user_id == user_id)
+    )
+    if existing_count and existing_count > 0:
+        return
+    sectors_cache: dict[str, Sector] = {}
+    for sym, name, sector_name in DEFAULT_WATCHLIST_SEEDS:
+        sec = sectors_cache.get(sector_name) or db.scalar(select(Sector).where(Sector.name == sector_name))
+        if sec is None:
+            sec = Sector(name=sector_name)
+            db.add(sec)
+            db.flush()
+        sectors_cache[sector_name] = sec
+        st = db.scalar(select(Stock).where(Stock.symbol == sym))
+        if st is None:
+            st = Stock(
+                symbol=sym,
+                name=name,
+                sector=sec,
+                price=0.0,
+                change_pct=0.0,
+                volume=0,
+                market_cap=0,
+                dividend_yield=0.0,
+                updated_at=utc_now(),
+            )
+            db.add(st)
+            db.flush()
+        db.add(WatchlistStock(user_id=user_id, stock_id=st.id))
+    db.commit()
+
+
 @router.get("/watchlist")
 def get_watchlist(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
@@ -715,32 +811,55 @@ def get_watchlist(
         .order_by(WatchlistStock.is_favorite.desc(), WatchlistStock.added_at)
     ).all()
     if _uses_psx_lens():
-        try:
-            catalog = provider.stocks(limit=500)
-            by_symbol = {stock["symbol"]: stock for stock in catalog["items"]}
-            items = []
-            unavailable_symbols = []
-            for entry in entries:
-                symbol = entry.stock.symbol
-                stock = by_symbol.get(symbol)
-                if stock is None:
-                    try:
-                        stock = provider.stock_detail(symbol)
-                    except ProviderNotFound:
-                        unavailable_symbols.append(symbol)
-                        continue
-                items.append({**stock, "is_favorite": bool(entry.is_favorite)})
+        if not entries:
             return {
-                "items": items,
-                "unavailable_symbols": unavailable_symbols,
+                "items": [],
+                "unavailable_symbols": [],
                 "data_source": provider.source,
                 "account": user.email,
-                "last_updated": catalog.get("last_updated"),
-                "freshness_status": catalog.get("freshness_status"),
-                "cache_status": catalog.get("cache_status"),
+                "last_updated": None,
+                "freshness_status": "DELAYED",
+                "cache_status": "HIT",
             }
+        entry_symbols = [entry.stock.symbol.upper() for entry in entries]
+        try:
+            quotes_resp = provider.batch_quotes(entry_symbols)
         except DataUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+
+        by_symbol = {item["symbol"].upper(): item for item in quotes_resp.get("items", [])}
+        items = []
+        unavailable_symbols = []
+        for entry in entries:
+            symbol = entry.stock.symbol.upper()
+            base_row = _stock_dict(entry.stock)
+            quote_row = by_symbol.get(symbol)
+            if quote_row is not None:
+                merged = {
+                    **base_row,
+                    **quote_row,
+                    "name": entry.stock.name or symbol,
+                    "sector": entry.stock.sector.name if entry.stock.sector else "Unknown",
+                    "is_favorite": bool(entry.is_favorite),
+                }
+                items.append(merged)
+            else:
+                # Never silently delete/hide a user's saved watchlist stock if live quote is missing
+                unavailable_symbols.append(symbol)
+                items.append({
+                    **base_row,
+                    "freshness_status": "UNAVAILABLE",
+                    "is_favorite": bool(entry.is_favorite),
+                })
+        return {
+            "items": items,
+            "unavailable_symbols": unavailable_symbols,
+            "data_source": provider.source,
+            "account": user.email,
+            "last_updated": quotes_resp.get("last_updated"),
+            "freshness_status": quotes_resp.get("freshness_status"),
+            "cache_status": quotes_resp.get("cache_status"),
+        }
 
     stocks = [entry.stock for entry in entries]
     last_updated = _latest_updated(stocks)
@@ -766,11 +885,12 @@ def add_watchlist(
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, credentials)
+    normalized = payload.symbol.strip().upper()
     if _uses_psx_lens():
         try:
-            stock_data = provider.stock_detail(payload.symbol.upper())
+            stock_data = provider.stock_detail(normalized)
         except ProviderNotFound as error:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {payload.symbol.upper()} was not found.") from error
+            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized} was not found.") from error
         except DataUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         stock = _persist_provider_stock(db, stock_data)
@@ -781,11 +901,15 @@ def add_watchlist(
             raise HTTPException(status_code=409, detail=f"{stock.symbol} is already in your watchlist.")
         db.add(WatchlistStock(user_id=user.id, stock_id=stock.id))
         db.commit()
-        return {"message": f"{stock.symbol} added to watchlist.", "symbol": stock.symbol}
+        return {
+            "message": f"{stock.symbol} added to watchlist.",
+            "symbol": stock.symbol,
+            "stock": {**stock_data, "is_favorite": False},
+        }
 
-    stock = db.scalar(select(Stock).where(Stock.symbol == payload.symbol.upper()))
+    stock = db.scalar(select(Stock).where(Stock.symbol == normalized))
     if stock is None:
-        raise HTTPException(status_code=404, detail=f"Stock symbol {payload.symbol.upper()} was not found.")
+        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized} was not found.")
     existing = db.scalar(
         select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == stock.id)
     )
@@ -793,7 +917,11 @@ def add_watchlist(
         raise HTTPException(status_code=409, detail=f"{stock.symbol} is already in your watchlist.")
     db.add(WatchlistStock(user_id=user.id, stock_id=stock.id))
     db.commit()
-    return {"message": f"{stock.symbol} added to watchlist.", "symbol": stock.symbol}
+    return {
+        "message": f"{stock.symbol} added to watchlist.",
+        "symbol": stock.symbol,
+        "stock": {**_stock_dict(stock), "is_favorite": False},
+    }
 
 
 class WatchlistFavoriteInput(BaseModel):
@@ -1059,6 +1187,7 @@ def initialize_database(db: Session):
                 db.add(UserPreference(user_id=local_user.id))
                 db.add(ScreenerSetting(user_id=local_user.id))
                 db.commit()
+                _seed_guest_watchlist_psxlens(db, local_user.id)
             return
     sectors_by_name: dict[str, Sector] = {}
     for definition in provider.stocks:

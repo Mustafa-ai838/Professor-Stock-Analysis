@@ -48,6 +48,7 @@ export interface Stock {
   next_earning_date?: string | null;
   next_earning_note?: string | null;
   is_favorite?: boolean;
+  no_data?: boolean;
   data_source: string;
 }
 
@@ -117,6 +118,54 @@ export interface StockDetail extends Stock {
   company_description?: string | null;
   company_website?: string | null;
   market_status?: string | null;
+}
+
+export interface MarketHoursConfig {
+  timezone: string;
+  open: string;
+  close: string;
+  trading_days: number[];
+}
+
+export interface HealthStatus {
+  status: string;
+  data_source: string;
+  market_data_status?: string;
+  market_status?: string;
+  market_is_open?: boolean;
+  market_hours?: MarketHoursConfig;
+  last_updated: string | null;
+  frontend_poll_interval_seconds: number;
+}
+
+export interface BatchQuoteItem {
+  symbol: string;
+  price: number;
+  change?: number | null;
+  change_pct: number;
+  volume?: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  previous_close?: number | null;
+  high_52w?: number | null;
+  low_52w?: number | null;
+  last_traded?: string | null;
+  updated_at?: string | null;
+  freshness_status?: FreshnessStatus;
+  data_source?: string;
+}
+
+export interface BatchQuotesResponse {
+  items: BatchQuoteItem[];
+  missing_symbols?: string[];
+  total_catalog?: number;
+  data_source: string;
+  market_status?: string;
+  market_is_open?: boolean;
+  last_updated?: string | null;
+  freshness_status?: FreshnessStatus;
+  cache_status?: string;
 }
 
 export interface ScreenerResponse {
