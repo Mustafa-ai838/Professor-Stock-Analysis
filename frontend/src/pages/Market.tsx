@@ -137,9 +137,41 @@ function getFirstActiveSettingsTarget(ind: ChartIndicatorsState): SettingsTarget
 
 const CHART_SETTINGS_STORAGE_KEY = "psa_chart_settings";
 
+const FAVORITE_SECTORS_STORAGE_PREFIX = "psa_favorite_sectors_v1:";
+
+function favoriteSectorsStorageKey(): string {
+  const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+  return `${FAVORITE_SECTORS_STORAGE_PREFIX}${email}`;
+}
+
+function normalizeFavoriteSectors(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set<string>(ALL_SECTOR_OPTIONS.filter((s) => s !== "Any Sector"));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && valid.has(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function loadCachedFavoriteSectors(): string[] {
+  try {
+    const raw = localStorage.getItem(favoriteSectorsStorageKey());
+    if (raw) return normalizeFavoriteSectors(JSON.parse(raw));
+  } catch {
+    // fallback
+  }
+  return [];
+}
+
 interface PersistedChartSettings {
   indicators?: ChartIndicatorsState;
   timeframe?: string;
+  favoriteSectors?: string[];
 }
 
 function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIndicatorsState {
@@ -224,6 +256,7 @@ export function Market() {
 
   const [loadingWatchlist, setLoadingWatchlist] = useState(true);
   const [selectedSector, setSelectedSector] = useState<string>("Any Sector");
+  const [favoriteSectors, setFavoriteSectors] = useState<string[]>(() => loadCachedFavoriteSectors());
   const [sectorMenuOpen, setSectorMenuOpen] = useState(false);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const sectorPickerRef = useRef<HTMLDivElement | null>(null);
@@ -239,15 +272,25 @@ export function Market() {
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
 
+  const indicatorsRef = useRef(indicators);
+  indicatorsRef.current = indicators;
+  const timeframeRef = useRef(timeframe);
+  timeframeRef.current = timeframe;
+  const favoriteSectorsRef = useRef(favoriteSectors);
+  favoriteSectorsRef.current = favoriteSectors;
+
   const persistChartSettings = useCallback(
-    (nextIndicators: ChartIndicatorsState, nextTf: string) => {
+    (nextIndicators: ChartIndicatorsState, nextTf: string, nextFavSectors?: string[]) => {
+      const favs = nextFavSectors ?? favoriteSectorsRef.current;
       const payload: PersistedChartSettings = {
         indicators: nextIndicators,
         timeframe: nextTf,
+        favoriteSectors: favs,
       };
       const json = JSON.stringify(payload);
       try {
         localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, json);
+        localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(favs));
       } catch {
         // ignore
       }
@@ -258,13 +301,23 @@ export function Market() {
     [],
   );
 
-  // Load database preferences on mount to sync device/user settings
+  // Load database preferences on mount or auth change to sync user/device settings & favorite sectors
   useEffect(() => {
     let active = true;
+    setFavoriteSectors(loadCachedFavoriteSectors());
     api
       .preferences()
       .then((res) => {
-        if (!active || !res.chart_settings || res.chart_settings === "{}") return;
+        if (!active) return;
+        if (!res.chart_settings || res.chart_settings === "{}") {
+          setFavoriteSectors([]);
+          try {
+            localStorage.setItem(favoriteSectorsStorageKey(), "[]");
+          } catch {
+            // ignore
+          }
+          return;
+        }
         try {
           const parsed = JSON.parse(res.chart_settings);
           if (parsed && typeof parsed === "object") {
@@ -277,7 +330,10 @@ export function Market() {
             if (typeof parsed.timeframe === "string") {
               setTimeframe(parsed.timeframe);
             }
+            const nextFavs = normalizeFavoriteSectors(parsed.favoriteSectors);
+            setFavoriteSectors(nextFavs);
             localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, res.chart_settings);
+            localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
           }
         } catch {
           // ignore parse error
@@ -289,7 +345,7 @@ export function Market() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authToken]);
 
   const loadWatchlist = useCallback(async () => {
     const seq = ++watchlistLoadSeqRef.current;
@@ -509,6 +565,30 @@ export function Market() {
     setSelectedSymbol(upper);
     setSearchParams({ symbol: upper }, { replace: true });
   };
+
+  const favoriteSectorSet = useMemo(() => new Set(favoriteSectors), [favoriteSectors]);
+
+  const orderedSectorOptions = useMemo(() => {
+    const rest = ALL_SECTOR_OPTIONS.filter(
+      (sec) => sec !== "Any Sector" && !favoriteSectorSet.has(sec),
+    );
+    return ["Any Sector", ...favoriteSectors, ...rest];
+  }, [favoriteSectors, favoriteSectorSet]);
+
+  const handleToggleFavoriteSector = useCallback(
+    (sectorName: string) => {
+      if (sectorName === "Any Sector") return;
+      const current = favoriteSectorsRef.current;
+      const exists = current.includes(sectorName);
+      const nextFavs = exists
+        ? current.filter((s) => s !== sectorName)
+        : [...current, sectorName];
+      favoriteSectorsRef.current = nextFavs;
+      setFavoriteSectors(nextFavs);
+      persistChartSettings(indicatorsRef.current, timeframeRef.current, nextFavs);
+    },
+    [persistChartSettings],
+  );
 
   const savedSymbolSet = useMemo(
     () => new Set(watchlistStocks.map((s) => s.symbol.toUpperCase())),
@@ -989,29 +1069,75 @@ export function Market() {
               aria-haspopup="listbox"
               aria-expanded={sectorMenuOpen}
             >
-              <span>{selectedSector}</span>
-              <ChevronDown size={12} />
+              <span className="tv-wl-sector-trigger-label">{selectedSector}</span>
+              <span className="tv-wl-sector-trigger-right">
+                {favoriteSectors.length > 0 && (
+                  <span
+                    className="tv-wl-sector-fav-count"
+                    title={`${favoriteSectors.length} favorite sector(s)`}
+                  >
+                    <Star size={10} fill="#eab308" color="#eab308" />
+                    {favoriteSectors.length}
+                  </span>
+                )}
+                <ChevronDown size={12} />
+              </span>
             </button>
 
             {sectorMenuOpen && (
               <div className="tv-wl-sector-menu" role="listbox" aria-label="Filter by sector">
-                {ALL_SECTOR_OPTIONS.map((sec) => {
+                {orderedSectorOptions.map((sec) => {
                   const cnt = sectorSavedCounts[sec] ?? 0;
+                  const isAll = sec === "Any Sector";
+                  const isFav = !isAll && favoriteSectorSet.has(sec);
                   return (
-                    <button
+                    <div
                       key={sec}
-                      type="button"
                       role="option"
+                      tabIndex={0}
                       aria-selected={selectedSector === sec}
                       className={`tv-wl-sector-option ${selectedSector === sec ? "active" : ""}`}
                       onClick={() => {
                         setSelectedSector(sec);
                         setSectorMenuOpen(false);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedSector(sec);
+                          setSectorMenuOpen(false);
+                        }
+                      }}
                     >
-                      <span>{sec}</span>
+                      <span className="tv-wl-sector-left">
+                        {!isAll && (
+                          <button
+                            type="button"
+                            className={`tv-wl-star-btn ${isFav ? "is-fav" : ""}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleToggleFavoriteSector(sec);
+                            }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            title={
+                              isFav
+                                ? `Remove ${sec} from favorite sectors`
+                                : `Mark ${sec} as favorite sector`
+                            }
+                            aria-label={
+                              isFav
+                                ? `Remove ${sec} from favorite sectors`
+                                : `Mark ${sec} as favorite sector`
+                            }
+                          >
+                            <Star size={11} fill={isFav ? "#eab308" : "none"} />
+                          </button>
+                        )}
+                        <span className="tv-wl-sector-name">{sec}</span>
+                      </span>
                       <small>{cnt}</small>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
