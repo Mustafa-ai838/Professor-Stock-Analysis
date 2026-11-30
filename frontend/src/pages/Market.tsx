@@ -136,6 +136,12 @@ function getFirstActiveSettingsTarget(ind: ChartIndicatorsState): SettingsTarget
 }
 
 const CHART_SETTINGS_STORAGE_KEY = "psa_chart_settings";
+const CHART_SETTINGS_USER_PREFIX = "psa_chart_settings_v1:";
+
+function chartSettingsStorageKey(): string {
+  const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+  return `${CHART_SETTINGS_USER_PREFIX}${email}`;
+}
 
 const FAVORITE_SECTORS_STORAGE_PREFIX = "psa_favorite_sectors_v1:";
 
@@ -172,6 +178,7 @@ interface PersistedChartSettings {
   indicators?: ChartIndicatorsState;
   timeframe?: string;
   favoriteSectors?: string[];
+  updatedAt?: number;
 }
 
 function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIndicatorsState {
@@ -211,15 +218,18 @@ function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIn
   return ind;
 }
 
-function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timeframe: string } {
+function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timeframe: string; updatedAt: number } {
   try {
-    const raw = localStorage.getItem(CHART_SETTINGS_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(chartSettingsStorageKey()) ??
+      localStorage.getItem(CHART_SETTINGS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
         return {
           indicators: normalizeLoadedIndicators(parsed.indicators),
           timeframe: typeof parsed.timeframe === "string" ? parsed.timeframe : "1W",
+          updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
         };
       }
     }
@@ -229,6 +239,7 @@ function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timefram
   return {
     indicators: structuredClone(DEFAULT_INDICATORS_STATE),
     timeframe: "1W",
+    updatedAt: 0,
   };
 }
 
@@ -289,9 +300,11 @@ export function Market() {
         indicators: nextIndicators,
         timeframe: nextTf,
         favoriteSectors: favs,
+        updatedAt: Date.now(),
       };
       const json = JSON.stringify(payload);
       try {
+        localStorage.setItem(chartSettingsStorageKey(), json);
         localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, json);
         localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(favs));
       } catch {
@@ -304,17 +317,22 @@ export function Market() {
     [],
   );
 
-  // Load database preferences on mount or auth change to sync user/device settings & favorite sectors
+  // Load database preferences on mount or auth change without letting stale/empty Vercel containers overwrite newer local settings
   useEffect(() => {
     let active = true;
     const cachedFavs = loadCachedFavoriteSectors();
+    const localChart = loadCachedChartSettings();
+    const hasLocalSaved = Boolean(
+      localStorage.getItem(chartSettingsStorageKey()) ??
+      localStorage.getItem(CHART_SETTINGS_STORAGE_KEY),
+    );
     setFavoriteSectors(cachedFavs);
     api
       .preferences()
       .then((res) => {
         if (!active) return;
         if (!res.chart_settings || res.chart_settings === "{}") {
-          if (cachedFavs.length > 0) {
+          if (hasLocalSaved || cachedFavs.length > 0) {
             persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
           }
           return;
@@ -322,6 +340,14 @@ export function Market() {
         try {
           const parsed = JSON.parse(res.chart_settings);
           if (parsed && typeof parsed === "object") {
+            const serverTs =
+              typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
+            if (hasLocalSaved && localChart.updatedAt > 0 && serverTs <= localChart.updatedAt) {
+              if (serverTs < localChart.updatedAt) {
+                persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
+              }
+              return;
+            }
             if (parsed.indicators) {
               setIndicators((prev) => normalizeLoadedIndicators({
                 ...prev,
@@ -338,6 +364,7 @@ export function Market() {
             } else if (cachedFavs.length > 0) {
               persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
             }
+            localStorage.setItem(chartSettingsStorageKey(), res.chart_settings);
             localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, res.chart_settings);
           }
         } catch {

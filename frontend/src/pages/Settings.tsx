@@ -3,12 +3,36 @@ import { Activity, Bell, CheckCircle2, Save, UserRound } from "lucide-react";
 import { ErrorState, LoadingState, PageHeading, Panel } from "../components/ui";
 import { api } from "../services/api";
 
+const PREFS_STORAGE_PREFIX = "psa_user_preferences_v1:";
+
+function prefsStorageKey(): string {
+  const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+  return `${PREFS_STORAGE_PREFIX}${email}`;
+}
+
 export function Settings() {
-  const [currency, setCurrency] = useState("PKR");
-  const [emailAlerts, setEmailAlerts] = useState(false);
-  const [dailyRsi, setDailyRsi] = useState("60");
-  const [weeklyRsi, setWeeklyRsi] = useState("60");
-  const [monthlyRsi, setMonthlyRsi] = useState("60");
+  const cachedPrefs = (() => {
+    try {
+      const raw = localStorage.getItem(prefsStorageKey());
+      return raw ? (JSON.parse(raw) as { currency?: string; email_alerts?: boolean; updatedAt?: number }) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const cachedRsi = (() => {
+    try {
+      const raw = localStorage.getItem("psa_screener_rsi_settings");
+      return raw ? (JSON.parse(raw) as { dailyRsi?: string; weeklyRsi?: string; monthlyRsi?: string; updatedAt?: number }) : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const [currency, setCurrency] = useState(cachedPrefs?.currency || "PKR");
+  const [emailAlerts, setEmailAlerts] = useState(Boolean(cachedPrefs?.email_alerts));
+  const [dailyRsi, setDailyRsi] = useState(cachedRsi?.dailyRsi || "60");
+  const [weeklyRsi, setWeeklyRsi] = useState(cachedRsi?.weeklyRsi || "60");
+  const [monthlyRsi, setMonthlyRsi] = useState(cachedRsi?.monthlyRsi || "60");
   const [loading, setLoading] = useState(true);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [savingRsi, setSavingRsi] = useState(false);
@@ -23,12 +47,20 @@ export function Settings() {
       api.screenerSettings().catch(() => ({ settings: {} as Record<string, string> })),
     ])
       .then(([prefs, scr]) => {
-        setCurrency(prefs.currency);
-        setEmailAlerts(prefs.email_alerts);
+        if (cachedPrefs?.currency !== undefined) {
+          api.savePreferences({ currency: cachedPrefs.currency, email_alerts: Boolean(cachedPrefs.email_alerts) }).catch(() => {});
+        } else {
+          setCurrency(prefs.currency);
+          setEmailAlerts(prefs.email_alerts);
+        }
         const s = (scr.settings || {}) as Record<string, string>;
-        if (s.dailyRsi) setDailyRsi(s.dailyRsi);
-        if (s.weeklyRsi) setWeeklyRsi(s.weeklyRsi);
-        if (s.monthlyRsi) setMonthlyRsi(s.monthlyRsi);
+        const localRsiTs = cachedRsi?.updatedAt ?? 0;
+        const serverRsiTs = Number(s.updatedAt ?? 0);
+        if (!cachedRsi || serverRsiTs > localRsiTs) {
+          if (s.dailyRsi) setDailyRsi(s.dailyRsi);
+          if (s.weeklyRsi) setWeeklyRsi(s.weeklyRsi);
+          if (s.monthlyRsi) setMonthlyRsi(s.monthlyRsi);
+        }
       })
       .catch((cause: Error) => setError(cause.message))
       .finally(() => setLoading(false));
@@ -39,6 +71,11 @@ export function Settings() {
     setError("");
     setMessage("");
     try {
+      try {
+        localStorage.setItem(prefsStorageKey(), JSON.stringify({ currency, email_alerts: emailAlerts, updatedAt: Date.now() }));
+      } catch {
+        // ignore
+      }
       const res = await api.savePreferences({ currency, email_alerts: emailAlerts });
       setMessage(res.message || "Preferences saved successfully.");
     } catch (cause) {
@@ -57,9 +94,10 @@ export function Settings() {
         dailyRsi,
         weeklyRsi,
         monthlyRsi,
+        updatedAt: Date.now(),
       };
-      const res = await api.saveScreenerSettings(payload);
       localStorage.setItem("psa_screener_rsi_settings", JSON.stringify(payload));
+      const res = await api.saveScreenerSettings(payload as unknown as Record<string, string>);
       setRsiMessage(res.message || "RSI Strategy settings saved successfully.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save RSI strategy.");

@@ -759,12 +759,14 @@ def screen(
 
 @router.get("/screener/settings")
 def get_screener_settings(
+    response: Response,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ):
+    _no_store(response)
     user = _get_user(db, credentials)
     record = db.scalar(select(ScreenerSetting).where(ScreenerSetting.user_id == user.id))
-    return {"settings": json.loads(record.settings_json) if record else {}}
+    return {"settings": json.loads(record.settings_json) if record and record.settings_json else {}}
 
 
 @router.put("/screener/settings")
@@ -778,9 +780,16 @@ def save_screener_settings(
     if record is None:
         record = ScreenerSetting(user_id=user.id)
         db.add(record)
-    record.settings_json = json.dumps(settings)
+    try:
+        existing = json.loads(record.settings_json) if record.settings_json else {}
+        if not isinstance(existing, dict):
+            existing = {}
+    except Exception:
+        existing = {}
+    merged = {**existing, **(settings if isinstance(settings, dict) else {})}
+    record.settings_json = json.dumps(merged)
     db.commit()
-    return {"message": "Screener settings saved."}
+    return {"message": "Screener settings saved.", "settings": merged}
 
 
 DEFAULT_WATCHLIST_SEEDS = [
@@ -1151,9 +1160,11 @@ def remove_holding(
 
 @router.get("/preferences")
 def get_preferences(
+    response: Response,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ):
+    _no_store(response)
     user = _get_user(db, credentials)
     pref = db.scalar(select(UserPreference).where(UserPreference.user_id == user.id))
     return {

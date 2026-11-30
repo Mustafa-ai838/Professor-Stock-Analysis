@@ -192,11 +192,121 @@ function formatShortDate(value: string | null | undefined): string | null {
   }).format(parsed);
 }
 
+const SCREENER_STRATEGY_STORAGE_PREFIX = "psa_screener_strategy_v1:";
+const LEGACY_SCREENER_STRATEGY_KEY = "psa_screener_strategy_v1";
+
+function screenerStrategyStorageKey(): string {
+  const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+  return `${SCREENER_STRATEGY_STORAGE_PREFIX}${email}`;
+}
+
+const VALID_SORT_KEYS: SortKey[] = [
+  "symbol",
+  "price",
+  "change_pct",
+  "volume",
+  "rsi",
+  "rsi_daily",
+  "rsi_weekly",
+  "rsi_monthly",
+];
+
+interface StoredScreenerStrategy {
+  filters: ScreenerFilters;
+  sortBy: SortKey;
+  order: "asc" | "desc";
+  updatedAt: number;
+}
+
+function parseSavedStrategy(rawObj: unknown): StoredScreenerStrategy | null {
+  if (!rawObj || typeof rawObj !== "object") return null;
+  const s = rawObj as Record<string, unknown>;
+  const hasStrategyFields =
+    typeof s.timeframe === "string" ||
+    Boolean(s.rsiDaily) ||
+    Boolean(s.rsiWeekly) ||
+    Boolean(s.rsiMonthly) ||
+    typeof s.dailyRsi === "string" ||
+    typeof s.minRsi === "string";
+  if (!hasStrategyFields) return null;
+
+  const validTf: TimeframeOption =
+    s.timeframe === "weekly" || s.timeframe === "monthly" || s.timeframe === "daily"
+      ? s.timeframe
+      : DEFAULT_FILTERS.timeframe;
+
+  const boxFromThreshold = (val: unknown): RsiBoxState => {
+    const str = typeof val === "string" ? val.trim() : typeof val === "number" ? String(val) : "";
+    return str ? { active: true, op: "over", min: str, max: "70" } : { ...DEFAULT_RSI_BOX };
+  };
+
+  const legacyDaily =
+    typeof s.minRsi === "string"
+      ? boxFromThreshold(s.minRsi)
+      : typeof s.dailyRsi === "string"
+      ? boxFromThreshold(s.dailyRsi)
+      : { ...DEFAULT_RSI_BOX };
+
+  const filters: ScreenerFilters = {
+    timeframe: validTf,
+    rsiDaily: s.rsiDaily ? normalizeRsiBox(s.rsiDaily, DEFAULT_FILTERS.rsiDaily) : legacyDaily,
+    rsiWeekly: s.rsiWeekly
+      ? normalizeRsiBox(s.rsiWeekly, DEFAULT_FILTERS.rsiWeekly)
+      : typeof s.weeklyRsi === "string"
+      ? boxFromThreshold(s.weeklyRsi)
+      : { ...DEFAULT_RSI_BOX },
+    rsiMonthly: s.rsiMonthly
+      ? normalizeRsiBox(s.rsiMonthly, DEFAULT_FILTERS.rsiMonthly)
+      : typeof s.monthlyRsi === "string"
+      ? boxFromThreshold(s.monthlyRsi)
+      : { ...DEFAULT_RSI_BOX },
+    sector: typeof s.sector === "string" ? s.sector : DEFAULT_FILTERS.sector,
+    dividend: typeof s.dividend === "string" ? s.dividend : DEFAULT_FILTERS.dividend,
+    minPrice: typeof s.minPrice === "string" ? s.minPrice : "",
+    maxPrice: typeof s.maxPrice === "string" ? s.maxPrice : "",
+    volume: typeof s.volume === "string" ? s.volume : DEFAULT_FILTERS.volume,
+    percentChange: typeof s.percentChange === "string" ? s.percentChange : DEFAULT_FILTERS.percentChange,
+    symbol: typeof s.symbol === "string" ? s.symbol : "",
+  };
+  const sortBy: SortKey =
+    typeof s.sortBy === "string" && VALID_SORT_KEYS.includes(s.sortBy as SortKey)
+      ? (s.sortBy as SortKey)
+      : "change_pct";
+  const order: "asc" | "desc" = s.order === "asc" || s.order === "desc" ? s.order : "desc";
+  const updatedAt = typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt) ? s.updatedAt : 0;
+  return { filters, sortBy, order, updatedAt };
+}
+
+function loadCachedScreenerStrategy(): StoredScreenerStrategy | null {
+  try {
+    const raw =
+      localStorage.getItem(screenerStrategyStorageKey()) ??
+      localStorage.getItem(LEGACY_SCREENER_STRATEGY_KEY);
+    if (raw) {
+      return parseSavedStrategy(JSON.parse(raw));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveCachedScreenerStrategy(payload: ScreenerFilters & { sortBy: SortKey; order: "asc" | "desc"; updatedAt: number }) {
+  try {
+    const serialized = JSON.stringify(payload);
+    localStorage.setItem(screenerStrategyStorageKey(), serialized);
+    localStorage.setItem(LEGACY_SCREENER_STRATEGY_KEY, serialized);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function Screener() {
-  const [filters, setFilters] = useState<ScreenerFilters>(DEFAULT_FILTERS);
-  const [applied, setApplied] = useState<ScreenerFilters>(DEFAULT_FILTERS);
-  const [sortBy, setSortBy] = useState<SortKey>("change_pct");
-  const [order, setOrder] = useState<"asc" | "desc">("desc");
+  const initialSaved = useMemo(() => loadCachedScreenerStrategy(), []);
+  const [filters, setFilters] = useState<ScreenerFilters>(() => initialSaved?.filters ?? DEFAULT_FILTERS);
+  const [applied, setApplied] = useState<ScreenerFilters>(() => initialSaved?.filters ?? DEFAULT_FILTERS);
+  const [sortBy, setSortBy] = useState<SortKey>(() => initialSaved?.sortBy ?? "change_pct");
+  const [order, setOrder] = useState<"asc" | "desc">(() => initialSaved?.order ?? "desc");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
@@ -252,40 +362,45 @@ export function Screener() {
     };
   }, []);
 
-  // Restore saved strategy if logged in
+  // Restore saved strategy from localStorage & database without letting empty/stale containers overwrite newer local saves
   useEffect(() => {
-    if (!localStorage.getItem("psa_token")) return;
+    let active = true;
+    const localSaved = loadCachedScreenerStrategy();
     api
       .screenerSettings()
       .then((res) => {
-        if (res.settings && Object.keys(res.settings).length > 0) {
-          const s = res.settings as Record<string, unknown>;
-          const validTf: TimeframeOption =
-            s.timeframe === "weekly" || s.timeframe === "monthly" || s.timeframe === "daily"
-              ? s.timeframe
-              : DEFAULT_FILTERS.timeframe;
-          const legacyDaily: RsiBoxState =
-            typeof s.minRsi === "string"
-              ? { active: Boolean(s.minRsi), op: "over", min: s.minRsi || "60", max: "70" }
-              : DEFAULT_FILTERS.rsiDaily;
-          const restored: ScreenerFilters = {
-            timeframe: validTf,
-            rsiDaily: s.rsiDaily ? normalizeRsiBox(s.rsiDaily, DEFAULT_FILTERS.rsiDaily) : legacyDaily,
-            rsiWeekly: normalizeRsiBox(s.rsiWeekly, DEFAULT_FILTERS.rsiWeekly),
-            rsiMonthly: normalizeRsiBox(s.rsiMonthly, DEFAULT_FILTERS.rsiMonthly),
-            sector: typeof s.sector === "string" ? s.sector : DEFAULT_FILTERS.sector,
-            dividend: typeof s.dividend === "string" ? s.dividend : DEFAULT_FILTERS.dividend,
-            minPrice: typeof s.minPrice === "string" ? s.minPrice : "",
-            maxPrice: typeof s.maxPrice === "string" ? s.maxPrice : "",
-            volume: typeof s.volume === "string" ? s.volume : DEFAULT_FILTERS.volume,
-            percentChange: typeof s.percentChange === "string" ? s.percentChange : DEFAULT_FILTERS.percentChange,
-            symbol: typeof s.symbol === "string" ? s.symbol : "",
+        if (!active) return;
+        const serverSaved = parseSavedStrategy(res.settings);
+        const localTs = localSaved?.updatedAt ?? 0;
+        const serverTs = serverSaved?.updatedAt ?? 0;
+
+        if (serverSaved && (!localSaved || serverTs > localTs)) {
+          setFilters(serverSaved.filters);
+          setApplied(serverSaved.filters);
+          setSortBy(serverSaved.sortBy);
+          setOrder(serverSaved.order);
+          saveCachedScreenerStrategy({
+            ...serverSaved.filters,
+            sortBy: serverSaved.sortBy,
+            order: serverSaved.order,
+            updatedAt: serverTs || Date.now(),
+          });
+        } else if (localSaved && (!serverSaved || localTs > serverTs)) {
+          const syncPayload = {
+            ...localSaved.filters,
+            sortBy: localSaved.sortBy,
+            order: localSaved.order,
+            updatedAt: localTs || Date.now(),
           };
-          setFilters(restored);
-          setApplied(restored);
+          api.saveScreenerSettings(syncPayload as unknown as Record<string, string>).catch(() => {});
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // Keep localStorage saved strategy cleanly when offline
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const buildQueryParams = useCallback(
@@ -507,15 +622,20 @@ export function Screener() {
   };
 
   const handleSaveStrategy = async () => {
-    if (!localStorage.getItem("psa_token")) {
-      navigate("/login?next=/screener");
-      return;
-    }
+    const payload = {
+      ...filters,
+      sortBy,
+      order,
+      updatedAt: Date.now(),
+    };
+    setApplied(filters);
+    setCurrentPage(1);
+    saveCachedScreenerStrategy(payload);
     try {
-      await api.saveScreenerSettings(filters as unknown as Record<string, string>);
-      setStatusMessage("Screener strategy saved to your account.");
+      await api.saveScreenerSettings(payload as unknown as Record<string, string>);
+      setStatusMessage("Screener strategy saved.");
     } catch {
-      setStatusMessage("Could not save strategy right now.");
+      setStatusMessage("Screener strategy saved locally.");
     }
   };
 
