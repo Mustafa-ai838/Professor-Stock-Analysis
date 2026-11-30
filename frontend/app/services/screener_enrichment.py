@@ -255,7 +255,7 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
                 with ThreadPoolExecutor(max_workers=19) as pool:
                     futures = [pool.submit(fetch_chunk, chunk) for chunk in chunks]
                     try:
-                        for fut in as_completed(futures, timeout=18.0):
+                        for fut in as_completed(futures, timeout=14.0):
                             payload = fut.result()
                             data_map = payload.get("data") if isinstance(payload, dict) else None
                             if not isinstance(data_map, dict):
@@ -466,6 +466,7 @@ def extract_corporate_info(
 def enrich_corporate_slice(
     target_stocks: list[dict[str, Any]],
     calendar_rows: dict[str, dict[str, Any]] | None = None,
+    skip_network: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Enrich visible screener stocks with real announcements and dividends, cached on disk."""
     global _memory_corp_cache
@@ -485,7 +486,7 @@ def enrich_corporate_slice(
             )
         ]
 
-    if missing:
+    if missing and not skip_network:
         cal_map = calendar_rows or {}
         fetched: dict[str, dict[str, Any]] = {}
         try:

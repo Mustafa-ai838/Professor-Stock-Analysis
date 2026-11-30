@@ -1484,7 +1484,26 @@ class PSXLensProviderAdapter:
         if timeframe not in {"daily", "weekly", "monthly"}:
             timeframe = "daily"
 
-        tf_map = get_timeframe_metrics_map(base_stocks)
+        t_start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=2) as screen_pool:
+            f_tf = screen_pool.submit(get_timeframe_metrics_map, base_stocks)
+            f_cal = screen_pool.submit(
+                lambda: self._cached_payload(
+                    "calendar-dividends",
+                    "dividend",
+                    "/v1/calendar/dividends?days=365&limit=500",
+                )
+            )
+            tf_map = f_tf.result()
+            calendar_rows: dict[str, dict] = {}
+            try:
+                cal_payload, _ = f_cal.result()
+                for group_key in ("open", "data", "recent"):
+                    for entry in cal_payload.get(group_key, []) or []:
+                        if isinstance(entry, dict) and isinstance(entry.get("symbol"), str):
+                            calendar_rows.setdefault(entry["symbol"].upper(), entry)
+            except Exception:
+                calendar_rows = {}
         items: list[dict] = []
         for raw_stock in base_stocks:
             stock = dict(raw_stock)
@@ -1586,21 +1605,8 @@ class PSXLensProviderAdapter:
         end = start + page_size
         visible_slice = items[start:end] if items[start:end] else items[:page_size]
 
-        calendar_rows: dict[str, dict] = {}
-        try:
-            cal_payload, _ = self._cached_payload(
-                "calendar-dividends",
-                "dividend",
-                "/v1/calendar/dividends?days=365&limit=500",
-            )
-            for group_key in ("open", "data", "recent"):
-                for entry in cal_payload.get(group_key, []) or []:
-                    if isinstance(entry, dict) and isinstance(entry.get("symbol"), str):
-                        calendar_rows.setdefault(entry["symbol"].upper(), entry)
-        except Exception:
-            calendar_rows = {}
-
-        corp_map = enrich_corporate_slice(visible_slice, calendar_rows)
+        cold_elapsed = (time.monotonic() - t_start) > 8.0
+        corp_map = enrich_corporate_slice(visible_slice, calendar_rows, skip_network=cold_elapsed)
         for stock in items:
             corp = corp_map.get(stock["symbol"])
             if corp:
