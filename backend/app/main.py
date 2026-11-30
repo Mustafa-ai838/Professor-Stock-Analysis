@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from . import models
 from .api import initialize_database, router
 from .database import Base, SessionLocal, engine
+from .services.intraday_collector import run_collector_loop
 
 
 @asynccontextmanager
@@ -24,7 +26,15 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         initialize_database(db)
-    yield
+    collector_task = asyncio.create_task(run_collector_loop())
+    try:
+        yield
+    finally:
+        collector_task.cancel()
+        try:
+            await collector_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="Professor Stock Analysis API", version="1.0.0", lifespan=lifespan)

@@ -30,6 +30,11 @@ from ..services import (
     read_access_token,
     verify_password,
 )
+from ..services.intraday_collector import (
+    build_intraday_candles,
+    collect_once_if_due,
+    record_ticks_from_quotes,
+)
 from ..services.cache import market_data_cache
 from ..services.config import market_data_config
 from ..services.provider_errors import DataUnavailable, ProviderNotFound
@@ -279,7 +284,18 @@ def batch_quotes(
     requested = [s.strip().upper() for s in symbols.split(",") if s.strip()]
     if _uses_psx_lens():
         try:
-            return provider.batch_quotes(requested or None)
+            payload = provider.batch_quotes(requested or None)
+            if market_data_config.is_market_open_now():
+                live_items = [
+                    item for item in payload.get("items", [])
+                    if isinstance(item, dict) and item.get("freshness_status") == "LIVE"
+                ]
+                if live_items:
+                    try:
+                        record_ticks_from_quotes(db, live_items)
+                    except Exception:
+                        pass
+            return payload
         except DataUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -390,6 +406,19 @@ def stock_history(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, or 5Y.",
         )
+    if requested in {"1H", "4H"}:
+        if _uses_psx_lens() and market_data_config.is_market_open_now():
+            collect_once_if_due(db)
+        items = build_intraday_candles(db, symbol.upper(), requested)
+        return {
+            "symbol": symbol.upper(),
+            "range": requested,
+            "items": items,
+            "data_source": provider.source,
+            "freshness_status": "LIVE" if items else "UNAVAILABLE",
+            "last_updated": items[-1]["timestamp"] if items else None,
+            "high_low_note": None if items else "Collecting data...",
+        }
     if _uses_psx_lens():
         try:
             return provider.history(symbol.upper(), requested)

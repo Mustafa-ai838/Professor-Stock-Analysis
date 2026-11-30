@@ -470,9 +470,9 @@ export function Market() {
       setListRefreshError(`Could not refresh (${formatTimeHHMM()})`);
     }
 
-    // Refresh chart bars only while market is open and timeframe is NOT intraday (no real intraday bars)
-    const isIntradayTf = ["5m", "15m", "1H", "4H"].includes(timeframe);
-    if (schedule.marketIsOpen && !isIntradayTf) {
+    // Refresh chart bars only while market is open and timeframe is NOT unsupported (5m/15m)
+    const isUnsupportedTf = ["5m", "15m"].includes(timeframe);
+    if (schedule.marketIsOpen && !isUnsupportedTf) {
       try {
         const res = await api.history(selectedSymbol, timeframe.toUpperCase());
         if (res.items && res.items.length > 0) {
@@ -868,7 +868,8 @@ export function Market() {
   };
 
   const isPositive = activeStock.change >= 0;
-  const isIntradayTimeframe = ["5m", "15m", "1H", "4H"].includes(timeframe);
+  const isUnsupportedIntraday = ["5m", "15m"].includes(timeframe);
+  const isCollectedIntraday = ["1H", "4H"].includes(timeframe);
 
   const sourceUpdatedLabel = lastListUpdated
     ? new Date(lastListUpdated).toLocaleTimeString("en-GB", {
@@ -975,7 +976,7 @@ export function Market() {
 
         {/* Chart Body */}
         <div className="tv-chart-host-wrap">
-          {isIntradayTimeframe || (!loadingChart && bars.length === 0 && !chartError) ? (
+          {isUnsupportedIntraday ? (
             <div className="tv-chart-state">
               <p className="tv-error-msg">Real intraday data not available</p>
             </div>
@@ -989,6 +990,12 @@ export function Market() {
               <button type="button" className="tv-btn-primary" onClick={() => void loadHistory()}>
                 Retry
               </button>
+            </div>
+          ) : bars.length === 0 ? (
+            <div className="tv-chart-state">
+              <p className="tv-error-msg">
+                {isCollectedIntraday ? "Collecting data..." : "Real intraday data not available"}
+              </p>
             </div>
           ) : (
             <TradingViewChart

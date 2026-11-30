@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database.base import Base, utc_now
@@ -60,3 +60,14 @@ class DividendRecord(Base):
     amount: Mapped[float] = mapped_column(Float)
     currency: Mapped[str] = mapped_column(String(8), default="PKR")
     stock: Mapped[Stock] = relationship(back_populates="dividends")
+
+
+class IntradayTick(Base):
+    __tablename__ = "intraday_ticks"
+    __table_args__ = (Index("ix_intraday_ticks_symbol_recorded", "symbol", "recorded_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    price: Mapped[float] = mapped_column(Float)
+    volume: Mapped[int] = mapped_column(Integer, default=0)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
