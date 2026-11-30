@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -54,11 +54,11 @@ def _base_url() -> str:
     return os.getenv("PSX_LENS_BASE_URL", "https://api.psxlens.com").rstrip("/")
 
 
-def _client() -> httpx.Client:
+def _client(timeout_sec: float = 8.0) -> httpx.Client:
     return httpx.Client(
         base_url=_base_url(),
         headers={"User-Agent": "ProfessorStocks/1.0"},
-        timeout=25.0,
+        timeout=timeout_sec,
     )
 
 
@@ -234,32 +234,43 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
         if not symbols:
             return {}
 
-        chunks = [symbols[i:i + 25] for i in range(0, len(symbols), 25)]
+        chunks = [symbols[i:i + 40] for i in range(0, len(symbols), 40)]
         bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
 
         try:
-            with _client() as client:
+            with _client(timeout_sec=8.0) as client:
                 def fetch_chunk(chunk: list[str]) -> dict[str, Any]:
-                    resp = client.get(
-                        "/v1/prices",
-                        params={"symbols": ",".join(chunk), "limit": 500},
-                    )
-                    resp.raise_for_status()
-                    return resp.json()
+                    try:
+                        resp = client.get(
+                            "/v1/prices",
+                            params={"symbols": ",".join(chunk), "limit": 400},
+                        )
+                        resp.raise_for_status()
+                        return resp.json()
+                    except Exception:
+                        return {}
 
-                with ThreadPoolExecutor(max_workers=6) as pool:
-                    for payload in pool.map(fetch_chunk, chunks):
-                        data_map = payload.get("data") if isinstance(payload, dict) else None
-                        if not isinstance(data_map, dict):
-                            continue
-                        for sym, item in data_map.items():
-                            if isinstance(item, dict) and isinstance(item.get("data"), list):
-                                bars_by_symbol[sym.upper()] = item["data"]
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    futures = [pool.submit(fetch_chunk, chunk) for chunk in chunks]
+                    try:
+                        for fut in as_completed(futures, timeout=12.0):
+                            payload = fut.result()
+                            data_map = payload.get("data") if isinstance(payload, dict) else None
+                            if not isinstance(data_map, dict):
+                                continue
+                            for sym, item in data_map.items():
+                                if isinstance(item, dict) and isinstance(item.get("data"), list):
+                                    bars_by_symbol[sym.upper()] = item["data"]
+                    except TimeoutError:
+                        logger.warning("Screener batched price enrichment hit 12s deadline (%d symbols loaded).", len(bars_by_symbol))
         except Exception as exc:
             logger.warning("Screener batched price enrichment fell back cleanly: %s", exc)
             if _memory_tf_cache and isinstance(_memory_tf_cache.get("symbols"), dict):
                 return _memory_tf_cache["symbols"]
             return {}
+
+        if not bars_by_symbol and _memory_tf_cache and isinstance(_memory_tf_cache.get("symbols"), dict):
+            return _memory_tf_cache["symbols"]
 
         metrics_map: dict[str, dict[str, Any]] = {}
         for sym, stock in by_sym.items():
@@ -474,16 +485,26 @@ def enrich_corporate_slice(
         cal_map = calendar_rows or {}
         fetched: dict[str, dict[str, Any]] = {}
         try:
-            with _client() as client:
+            # Cap uncached corporate HTTP calls + strict 4s deadline so Vercel never hits 504
+            batch_missing = missing[:20]
+            with _client(timeout_sec=3.5) as client:
                 def load_one(stock: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                     sym = stock["symbol"]
-                    ann_resp = client.get(f"/v1/announcements/{sym}", params={"limit": 15})
-                    anns = ann_resp.json().get("data", []) if ann_resp.status_code == 200 else []
+                    anns: list[Any] = []
+                    try:
+                        ann_resp = client.get(f"/v1/announcements/{sym}", params={"limit": 15})
+                        if ann_resp.status_code == 200:
+                            anns = ann_resp.json().get("data", [])
+                    except Exception:
+                        pass
                     div_payload = None
                     if stock.get("latest_dividend") is not None or stock.get("dividend_yield") is not None or stock.get("ex_dividend"):
-                        div_resp = client.get(f"/v1/dividends/{sym}")
-                        if div_resp.status_code == 200:
-                            div_payload = div_resp.json()
+                        try:
+                            div_resp = client.get(f"/v1/dividends/{sym}")
+                            if div_resp.status_code == 200:
+                                div_payload = div_resp.json()
+                        except Exception:
+                            pass
                     info = extract_corporate_info(
                         symbol=sym,
                         dividends_payload=div_payload,
@@ -494,9 +515,17 @@ def enrich_corporate_slice(
                     info["_fetched_at"] = now
                     return sym, info
 
-                with ThreadPoolExecutor(max_workers=10) as pool:
-                    for sym, info in pool.map(load_one, missing):
-                        fetched[sym] = info
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    futures = [pool.submit(load_one, stk) for stk in batch_missing]
+                    try:
+                        for fut in as_completed(futures, timeout=4.0):
+                            try:
+                                sym, info = fut.result()
+                                fetched[sym] = info
+                            except Exception:
+                                pass
+                    except TimeoutError:
+                        logger.warning("Corporate screener enrichment hit 4s deadline (%d fetched).", len(fetched))
         except Exception as exc:
             logger.warning("Corporate screener enrichment degraded cleanly: %s", exc)
 

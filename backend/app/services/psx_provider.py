@@ -6,6 +6,8 @@ import math
 import os
 import re
 import random
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -305,32 +307,51 @@ class PSXLensProviderAdapter:
             "session_date": session_date,
         }
 
+    _psx_live_lock = threading.Lock()
+    _psx_live_memo: tuple[float, str, dict | None] | None = None
+
     def _psx_live_summary(self) -> dict | None:
         """
-        Fetch the live psx.com.pk market summary page fresh (NO cache / no-store).
-        Returns parsed data or None on error. Only runs with real ProviderHttpClient.
+        Fetch the live psx.com.pk market summary page fresh on every refresh cycle.
+        Coalesces concurrent page-load calls (5s open / 300s closed) and enforces 6s timeout so Vercel never 504s.
         """
         if not isinstance(self._http, ProviderHttpClient):
             return None
         try:
             now_pkt = datetime.now(_PKT)
             today_pkt = now_pkt.strftime("%Y-%m-%d")
-            fetched_at = now_pkt.replace(microsecond=0).isoformat()
-            resp = self._http._client.get(
-                "https://www.psx.com.pk/market-summary/",
-                headers={
-                    "User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)",
-                    "Cache-Control": "no-cache, no-store",
-                    "Pragma": "no-cache",
-                },
-                timeout=12,
-            )
-            resp.raise_for_status()
-            parsed = self._parse_psx_summary_html(resp.text, today_pkt, fetched_at)
-            if not parsed.get("quotes") or parsed.get("session_date") != today_pkt:
-                return None
-            return parsed
+            ttl = 5.0 if self._config.is_market_open_now() else 300.0
+            now_mono = time.monotonic()
+
+            memo = self.__class__._psx_live_memo
+            if memo is not None and memo[1] == today_pkt and (now_mono - memo[0]) < ttl:
+                return memo[2]
+
+            with self.__class__._psx_live_lock:
+                memo = self.__class__._psx_live_memo
+                now_mono = time.monotonic()
+                if memo is not None and memo[1] == today_pkt and (now_mono - memo[0]) < ttl:
+                    return memo[2]
+
+                fetched_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
+                resp = self._http._client.get(
+                    "https://www.psx.com.pk/market-summary/",
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)",
+                        "Cache-Control": "no-cache, no-store",
+                        "Pragma": "no-cache",
+                    },
+                    timeout=6,
+                )
+                resp.raise_for_status()
+                parsed = self._parse_psx_summary_html(resp.text, today_pkt, fetched_at)
+                result = parsed if (parsed.get("quotes") and parsed.get("session_date") == today_pkt) else None
+                self.__class__._psx_live_memo = (time.monotonic(), today_pkt, result)
+                return result
         except Exception:
+            memo = self.__class__._psx_live_memo
+            if memo is not None and memo[1] == datetime.now(_PKT).strftime("%Y-%m-%d"):
+                return memo[2]
             return None
 
     def _apply_live_overlay_to_quote(self, quote_dict: dict, live: dict | None) -> dict:
