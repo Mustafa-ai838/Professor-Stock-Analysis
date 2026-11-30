@@ -307,7 +307,8 @@ export function usePolling(callback: () => Promise<void>, enabled = true) {
       void refresh(true);
     }
 
-    // Refresh on configured interval (1 minute default) ONLY while market is open; stop when closed
+    // Refresh on configured interval (1 minute default) ONLY while market is open;
+    // while closed, check local PKT clock once per minute (zero network calls) so open tabs auto-start at 09:30 PKT
     let timer: number | undefined;
     if (schedule.loaded && schedule.marketIsOpen) {
       timer = window.setInterval(() => {
@@ -317,6 +318,12 @@ export function usePolling(callback: () => Promise<void>, enabled = true) {
         }
         void refresh();
       }, schedule.pollIntervalSeconds * 1000);
+    } else if (schedule.loaded && !schedule.marketIsOpen) {
+      timer = window.setInterval(() => {
+        if (computeMarketOpenFromHours(schedule.marketHours)) {
+          void refreshMarketSchedule(true);
+        }
+      }, 60_000);
     }
 
     document.addEventListener("visibilitychange", onVisibilityChange);

@@ -372,7 +372,7 @@ class PSXLensProviderAdapter:
             if live is not None:
                 last_updated = live.get("source_timestamp") or live.get("fetched_at") or last_updated
                 checked_at = live.get("fetched_at") or checked_at
-                is_open = True
+                is_open = self._config.is_market_open_now()
             return {
                 "data_status": "LIVE" if live is not None else ("STALE" if cache_status == "STALE" else freshness["freshness_status"]),
                 "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
@@ -912,7 +912,7 @@ class PSXLensProviderAdapter:
             missing = new_missing
             last_updated = live_ts or last_updated
             freshness_status = "LIVE"
-            is_open = True
+            is_open = self._config.is_market_open_now()
 
         return {
             "items": ordered_items,
@@ -1025,7 +1025,7 @@ class PSXLensProviderAdapter:
                     if val is not None:
                         result_dict[field] = val
                 result_dict["freshness_status"] = "LIVE"
-                result_dict["market_status"] = "MARKET OPEN"
+                result_dict["market_status"] = "MARKET OPEN" if self._config.is_market_open_now() else "MARKET CLOSED"
         return result_dict
 
     def _quote(self, symbol: str) -> tuple[dict, CacheResult, dict]:
