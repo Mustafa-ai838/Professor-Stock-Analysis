@@ -304,17 +304,15 @@ export function Market() {
   // Load database preferences on mount or auth change to sync user/device settings & favorite sectors
   useEffect(() => {
     let active = true;
-    setFavoriteSectors(loadCachedFavoriteSectors());
+    const cachedFavs = loadCachedFavoriteSectors();
+    setFavoriteSectors(cachedFavs);
     api
       .preferences()
       .then((res) => {
         if (!active) return;
         if (!res.chart_settings || res.chart_settings === "{}") {
-          setFavoriteSectors([]);
-          try {
-            localStorage.setItem(favoriteSectorsStorageKey(), "[]");
-          } catch {
-            // ignore
+          if (cachedFavs.length > 0) {
+            persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
           }
           return;
         }
@@ -330,10 +328,14 @@ export function Market() {
             if (typeof parsed.timeframe === "string") {
               setTimeframe(parsed.timeframe);
             }
-            const nextFavs = normalizeFavoriteSectors(parsed.favoriteSectors);
-            setFavoriteSectors(nextFavs);
+            if (Array.isArray(parsed.favoriteSectors)) {
+              const nextFavs = normalizeFavoriteSectors(parsed.favoriteSectors);
+              setFavoriteSectors(nextFavs);
+              localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
+            } else if (cachedFavs.length > 0) {
+              persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
+            }
             localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, res.chart_settings);
-            localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
           }
         } catch {
           // ignore parse error
@@ -345,7 +347,7 @@ export function Market() {
     return () => {
       active = false;
     };
-  }, [authToken]);
+  }, [authToken, persistChartSettings]);
 
   const loadWatchlist = useCallback(async () => {
     const seq = ++watchlistLoadSeqRef.current;
