@@ -1272,12 +1272,22 @@ export function Market() {
                       <Star size={11} fill={isFav ? "#eab308" : "none"} />
                     </button>
                     <span className="tv-wl-sym">{stk.symbol}</span>
-                  </span>
-                  <span className="tv-wl-last" style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.15 }}>
-                    <span>{hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}</span>
                     {priceChangeTimes[stk.symbol.toUpperCase()] && (
-                      <small style={{ fontSize: "9px", opacity: 0.7 }}>{priceChangeTimes[stk.symbol.toUpperCase()]}</small>
+                      <small
+                        style={{
+                          fontSize: "9px",
+                          lineHeight: 1,
+                          opacity: 0.65,
+                          flexShrink: 0,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {priceChangeTimes[stk.symbol.toUpperCase()].slice(0, 5)}
+                      </small>
                     )}
+                  </span>
+                  <span className="tv-wl-last">
+                    {hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}
                   </span>
                   <span className={`tv-wl-chg ${hasNoQuoteData(stk) ? "" : pos ? "tv-up" : "tv-down"}`}>
                     {hasNoQuoteData(stk) ? "—" : `${pos ? "+" : ""}${stk.change_pct.toFixed(2)}%`}
