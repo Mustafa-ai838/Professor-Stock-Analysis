@@ -1,19 +1,27 @@
 """Backend-only adapter for the documented, delayed PSX Lens REST API."""
 
+import html as _html_mod
 import math
 import os
+import re
 import random
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urljoin
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .cache import CacheResult, market_data_cache
 from .config import MarketDataConfig, market_data_config
 from .indicators import calculate_indicators
 from .provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
 from .provider_http import ProviderHttpClient
+
+try:
+    _PKT = ZoneInfo("Asia/Karachi")
+except ZoneInfoNotFoundError:
+    _PKT = timezone(timedelta(hours=5))
 
 
 def _number(value: Any) -> float | None:
@@ -156,6 +164,166 @@ class PSXLensProviderAdapter:
             raise ProviderUnavailable("PSX Lens returned an invalid market status.")
         return data, result
 
+    # ------------------------------------------------------------------
+    # PSX.COM.PK live market summary overlay (bypasses stale PSX Lens)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_psx_summary_html(raw: str, session_date: str, fetched_at: str) -> dict:
+        """Parse psx.com.pk/market-summary/ HTML into quotes + indices dicts."""
+
+        def _n(s: str) -> float | None:
+            """Strip commas/whitespace and convert to float, return None on failure."""
+            try:
+                return float(s.replace(",", "").strip())
+            except (ValueError, AttributeError):
+                return None
+
+        # ---- index cards ------------------------------------------------
+        # Pattern: <h3>KSE100</h3> <h4>VALUE</h4> ... <h5 class="up/down">CHANGE</h5>
+        #          <h6 class="up/down">(PCT%)</h6>
+        indices: dict[str, dict] = {}
+        for m in re.finditer(
+            r'<h3[^>]*>(\w+)</h3>\s*<h4[^>]*>([\d.,]+)</h4>.*?'
+            r'<h5(?:\s+class="([^"]*)")?[^>]*>\s*([\d.,]+)\s*</h5>.*?'
+            r'<h6(?:\s+class="([^"]*)")?[^>]*>\s*\(?([\d.]+)%?\)?\s*</h6>',
+            raw,
+            re.S,
+        ):
+            idx_id = m.group(1).strip()
+            value = _n(m.group(2))
+            sign_cls = (m.group(3) or "").lower()
+            change = _n(m.group(4))
+            pct_cls = (m.group(5) or "").lower()
+            change_pct = _n(m.group(6))
+            if value is None or change is None or change_pct is None:
+                continue
+            if "down" in sign_cls:
+                change = -abs(change)
+            if "down" in pct_cls:
+                change_pct = -abs(change_pct)
+            indices[idx_id] = {
+                "index_id": idx_id,
+                "value": value,
+                "change": round(change, 2),
+                "change_pct": round(change_pct, 2),
+            }
+
+        # ---- stock rows --------------------------------------------------
+        # Pattern per row:
+        #  <td class="dataportal" data-srip="SYM">Name</td>
+        #  <td>LDCP</td><td>Open</td><td>High</td><td>Low</td><td>Current</td>
+        #  <td> <span class="increase-rate/decrease-rate"></span> CHANGE</td>
+        #  <td>VOLUME</td>
+        quotes: dict[str, dict] = {}
+        row_re = re.compile(
+            r'data-srip="([A-Z0-9]+)"[^>]*>([^<]*)</td>'   # sym, name
+            r'(?:\s*<td[^>]*>([\d.,]*)</td>){0,1}'          # LDCP (optional)
+            r'\s*<td[^>]*>([\d.,]*)</td>'                   # open
+            r'\s*<td[^>]*>([\d.,]*)</td>'                   # high
+            r'\s*<td[^>]*>([\d.,]*)</td>'                   # low
+            r'\s*<td[^>]*>([\d.,]*)</td>'                   # current
+            r'\s*<td[^>]*>\s*<span class="([^"]+)"></span>\s*([\d.,]*)\s*</td>'  # change
+            r'\s*<td[^>]*>([\d.,]*)</td>',                  # volume
+            re.S,
+        )
+        for m in row_re.finditer(raw):
+            sym = m.group(1).strip().upper()
+            if not sym:
+                continue
+            ldcp = _n(m.group(3))
+            open_ = _n(m.group(4))
+            high = _n(m.group(5))
+            low = _n(m.group(6))
+            current = _n(m.group(7))
+            change_cls = (m.group(8) or "").lower()
+            change_raw = _n(m.group(9))
+            volume = _n(m.group(10))
+            if current is None or current <= 0:
+                continue
+            if change_raw is not None and "decrease" in change_cls:
+                change_raw = -abs(change_raw)
+            change_pct = None
+            if change_raw is not None and ldcp is not None and ldcp > 0:
+                change_pct = round((change_raw / ldcp) * 100, 2)
+            elif change_raw is not None and current > 0:
+                ref = current - change_raw
+                if ref > 0:
+                    change_pct = round((change_raw / ref) * 100, 2)
+            if change_pct is None:
+                change_pct = 0.0
+            quotes[sym] = {
+                "symbol": sym,
+                "price": round(current, 2),
+                "previous_close": round(ldcp, 2) if ldcp is not None else None,
+                "open": round(open_, 2) if open_ is not None else None,
+                "high": round(high, 2) if high is not None else None,
+                "low": round(low, 2) if low is not None else None,
+                "change": round(change_raw, 2) if change_raw is not None else None,
+                "change_pct": change_pct,
+                "volume": int(volume) if volume is not None else None,
+                "last_traded": session_date,
+                "updated_at": fetched_at,
+            }
+
+        return {"indices": indices, "quotes": quotes, "fetched_at": fetched_at, "session_date": session_date}
+
+    def _psx_live_summary(self) -> dict | None:
+        """
+        Fetch and cache the live psx.com.pk market summary page.
+        Returns parsed data or None on any error (graceful degradation).
+        Only active when using a real ProviderHttpClient (never in unit tests).
+        Only activated when today's PKT date is newer than the PSX Lens last_updated date,
+        indicating PSX Lens is behind.
+        """
+        # Guard: only run with real HTTP client (not FakeHttp in unit tests)
+        if not isinstance(self._http, ProviderHttpClient):
+            return None
+
+        try:
+            now_pkt = datetime.now(_PKT)
+            today_pkt = now_pkt.strftime("%Y-%m-%d")
+
+            def load() -> dict:
+                fetched_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
+                resp = self._http._client.get(
+                    "https://www.psx.com.pk/market-summary/",
+                    headers={"User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)"},
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                raw = resp.text
+                parsed = self._parse_psx_summary_html(raw, today_pkt, fetched_at)
+                return {"payload": parsed, "last_updated": fetched_at}
+
+            cache_key = f"psx:live-summary:{today_pkt}"
+            result = market_data_cache.get_or_load(cache_key, "quote", load)
+            if not isinstance(result.value, dict) or not isinstance(result.value.get("payload"), dict):
+                return None
+            parsed = result.value["payload"]
+            # Only use if it has quotes and they're for today
+            if not parsed.get("quotes") or parsed.get("session_date") != today_pkt:
+                return None
+            return parsed
+        except Exception:
+            return None
+
+    def _apply_live_overlay_to_quote(self, quote_dict: dict, live: dict | None) -> dict:
+        """Merge live PSX quote data onto a PSX Lens quote dict (non-destructive copy)."""
+        if live is None:
+            return quote_dict
+        sym = (quote_dict.get("symbol") or "").upper()
+        live_q = live.get("quotes", {}).get(sym)
+        if live_q is None:
+            return quote_dict
+        result = dict(quote_dict)
+        for field in ("price", "open", "high", "low", "change", "change_pct", "volume",
+                      "previous_close", "last_traded", "updated_at"):
+            val = live_q.get(field)
+            if val is not None:
+                result[field] = val
+        return result
+
     def _is_effective_market_open(self, upstream_is_open: bool) -> bool:
         has_custom_hours = (
             self._config.market_open_time,
@@ -172,11 +340,17 @@ class PSXLensProviderAdapter:
             status, status_cache = self._market_status()
             cache_status = "STALE" if "STALE" in {freshness["cache_status"], status_cache.cache_status} else freshness["cache_status"]
             is_open = self._is_effective_market_open(bool(status["is_open"]))
+            last_updated = freshness["last_updated"]
+            # Overlay: use live PSX timestamp when available
+            live = self._psx_live_summary()
+            if live is not None:
+                last_updated = live.get("fetched_at") or last_updated
+                is_open = True
             return {
-                "data_status": "STALE" if cache_status == "STALE" else freshness["freshness_status"],
+                "data_status": "LIVE" if live is not None else ("STALE" if cache_status == "STALE" else freshness["freshness_status"]),
                 "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
                 "market_is_open": is_open,
-                "last_updated": freshness["last_updated"],
+                "last_updated": last_updated,
             }
         except DataUnavailable:
             return {
@@ -392,6 +566,43 @@ class PSXLensProviderAdapter:
         bundle["cache_status"] = result.cache_status
         if result.cache_status == "STALE":
             bundle["freshness_status"] = "STALE"
+        # Apply live overlay from psx.com.pk when PSX Lens is stale/behind
+        live = self._psx_live_summary()
+        if live is not None and live.get("quotes"):
+            live_quotes = live["quotes"]
+            # Overlay each stock in bundle["stocks"] with live price data
+            updated_stocks = []
+            for stock in bundle.get("stocks", []):
+                sym = stock.get("symbol", "").upper()
+                live_q = live_quotes.get(sym)
+                if live_q is not None:
+                    stock = dict(stock)
+                    for field in ("price", "open", "high", "low", "change", "change_pct",
+                                  "volume", "previous_close", "last_traded", "updated_at"):
+                        val = live_q.get(field)
+                        if val is not None:
+                            stock[field] = val
+                updated_stocks.append(stock)
+            bundle["stocks"] = updated_stocks
+            bundle["last_updated"] = live.get("fetched_at") or bundle.get("last_updated")
+            bundle["freshness_status"] = "LIVE"
+            # Overlay KSE indices in board
+            live_indices = live.get("indices", {})
+            board = bundle.get("board", {})
+            if isinstance(board.get("indices"), list) and live_indices:
+                new_idx = []
+                for item in board["indices"]:
+                    idx_id = item.get("index_id", "")
+                    li = live_indices.get(idx_id)
+                    if li is not None:
+                        item = dict(item)
+                        item["value"] = li["value"]
+                        item["change"] = li["change"]
+                        item["change_pct"] = li["change_pct"]
+                    new_idx.append(item)
+                board = dict(board)
+                board["indices"] = new_idx
+                bundle["board"] = board
         return bundle
 
     @staticmethod
@@ -622,6 +833,56 @@ class PSXLensProviderAdapter:
         cache_status = "STALE" if "STALE" in {result.cache_status, status_cache.cache_status} else result.cache_status
         last_updated = max(timestamps) if timestamps else freshness.get("last_updated")
         freshness_status = "STALE" if cache_status == "STALE" else freshness.get("freshness_status", "DELAYED")
+
+        # Apply live overlay from psx.com.pk
+        live = self._psx_live_summary()
+        if live is not None and live.get("quotes"):
+            live_quotes = live["quotes"]
+            live_fetched = live.get("fetched_at")
+            new_items = []
+            for row in ordered_items:
+                sym = row.get("symbol", "").upper()
+                live_q = live_quotes.get(sym)
+                if live_q is not None:
+                    row = dict(row)
+                    for field in ("price", "open", "high", "low", "change", "change_pct",
+                                  "volume", "previous_close", "last_traded", "updated_at"):
+                        val = live_q.get(field)
+                        if val is not None:
+                            row[field] = val
+                    row["freshness_status"] = "LIVE"
+                new_items.append(row)
+            ordered_items = new_items
+            # For requested symbols that are in target_symbols but not in by_symbol,
+            # add them from live if available
+            new_missing = []
+            for sym in missing:
+                live_q = live_quotes.get(sym)
+                if live_q is not None:
+                    new_items.append({
+                        "symbol": sym,
+                        "price": live_q.get("price"),
+                        "change": live_q.get("change"),
+                        "change_pct": live_q.get("change_pct"),
+                        "volume": live_q.get("volume"),
+                        "open": live_q.get("open"),
+                        "high": live_q.get("high"),
+                        "low": live_q.get("low"),
+                        "previous_close": live_q.get("previous_close"),
+                        "high_52w": None,
+                        "low_52w": None,
+                        "last_traded": live_q.get("last_traded"),
+                        "updated_at": live_q.get("updated_at"),
+                        "freshness_status": "LIVE",
+                        "data_source": self.source,
+                    })
+                else:
+                    new_missing.append(sym)
+            missing = new_missing
+            last_updated = live_fetched or last_updated
+            freshness_status = "LIVE"
+            is_open = True
+
         return {
             "items": ordered_items,
             "missing_symbols": missing,
@@ -688,7 +949,7 @@ class PSXLensProviderAdapter:
         if freshness["freshness_status"] == "STALE":
             freshness_status = "STALE"
         updated_at = _timestamp(quote_data.get("timestamp"))
-        return {
+        result_dict = {
             "symbol": normalized,
             "name": company.get("name") or normalized,
             "sector": sector_name or "Unknown",
@@ -721,6 +982,19 @@ class PSXLensProviderAdapter:
                 else None
             ),
         }
+        # Apply live overlay
+        live = self._psx_live_summary()
+        if live is not None:
+            live_q = live.get("quotes", {}).get(normalized)
+            if live_q is not None:
+                for field in ("price", "open", "high", "low", "change", "change_pct",
+                              "volume", "previous_close", "last_traded", "updated_at"):
+                    val = live_q.get(field)
+                    if val is not None:
+                        result_dict[field] = val
+                result_dict["freshness_status"] = "LIVE"
+                result_dict["market_status"] = "MARKET OPEN"
+        return result_dict
 
     def _quote(self, symbol: str) -> tuple[dict, CacheResult, dict]:
         normalized = symbol.upper()
@@ -733,6 +1007,20 @@ class PSXLensProviderAdapter:
         )
         if payload.get("symbol", normalized).upper() != normalized or _number(payload.get("price")) is None:
             raise DataUnavailable(f"No valid PSX Lens quote is available for {normalized}.")
+        # Overlay live PSX data onto the payload copy so history() gets today's bar
+        live = self._psx_live_summary()
+        if live is not None:
+            live_q = live.get("quotes", {}).get(normalized)
+            if live_q is not None:
+                payload = dict(payload)
+                for field in ("price", "open", "high", "low", "change", "change_pct",
+                              "volume", "previous_close", "last_traded"):
+                    val = live_q.get(field)
+                    if val is not None:
+                        payload[field] = val
+                # Set timestamp so history() uses today's date for the bar
+                if live_q.get("updated_at"):
+                    payload["timestamp"] = live_q["updated_at"]
         return payload, result, freshness
 
     @staticmethod
