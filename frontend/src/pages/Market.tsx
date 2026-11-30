@@ -240,7 +240,7 @@ export function Market() {
   const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol);
   const [timeframe, setTimeframe] = useState<string>(initialSettings.timeframe);
   const [selectedDetail, setSelectedDetail] = useState<StockDetail | null>(null);
-  const [historyMeta, setHistoryMeta] = useState<Omit<HistoryResponse, "items"> | null>(null);
+  const [_historyMeta, setHistoryMeta] = useState<Omit<HistoryResponse, "items"> | null>(null);
   const [bars, setBars] = useState<PricePoint[]>([]);
   const [loadingChart, setLoadingChart] = useState(true);
   const [chartError, setChartError] = useState("");
@@ -265,7 +265,10 @@ export function Market() {
   const [addingBusy, setAddingBusy] = useState(false);
   const [wlNotice, setWlNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [lastListUpdated, setLastListUpdated] = useState<string | null>(null);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [listRefreshError, setListRefreshError] = useState<string | null>(null);
+  const prevPricesRef = useRef<Map<string, number>>(new Map());
+  const [priceChangeTimes, setPriceChangeTimes] = useState<Record<string, string>>({});
 
   // TradingView Indicators & Modals state (cached in localStorage & synced with SQLite)
   const [indicators, setIndicators] = useState<ChartIndicatorsState>(initialSettings.indicators);
@@ -435,18 +438,41 @@ export function Market() {
         });
       }
 
+      const checkedIso = batch.checked_at || new Date().toISOString();
+      setLastCheckedAt(checkedIso);
+      const changedUpdates: Record<string, string> = {};
+      const checkedHHMMSS = new Date(checkedIso).toLocaleTimeString("en-GB", {
+        timeZone: "Asia/Karachi",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+      for (const q of batch.items ?? []) {
+        const sym = q.symbol.toUpperCase();
+        const prevPrice = prevPricesRef.current.get(sym);
+        if (prevPrice !== undefined && Number.isFinite(q.price) && q.price > 0 && q.price !== prevPrice) {
+          changedUpdates[sym] = checkedHHMMSS;
+        }
+        if (Number.isFinite(q.price) && q.price > 0) {
+          prevPricesRef.current.set(sym, q.price);
+        }
+      }
+      if (Object.keys(changedUpdates).length > 0) {
+        setPriceChangeTimes((prev) => ({ ...prev, ...changedUpdates }));
+      }
+
       if (batch.last_updated) {
         setLastListUpdated(batch.last_updated);
-      } else {
-        setLastListUpdated(new Date().toISOString());
       }
       setListRefreshError(null);
     } catch {
       setListRefreshError(`Could not refresh (${formatTimeHHMM()})`);
     }
 
-    // Refresh chart bars only while market is open, updating only when values changed
-    if (schedule.marketIsOpen) {
+    // Refresh chart bars only while market is open and timeframe is NOT intraday (no real intraday bars)
+    const isIntradayTf = ["5m", "15m", "1H", "4H"].includes(timeframe);
+    if (schedule.marketIsOpen && !isIntradayTf) {
       try {
         const res = await api.history(selectedSymbol, timeframe.toUpperCase());
         if (res.items && res.items.length > 0) {
@@ -842,8 +868,35 @@ export function Market() {
   };
 
   const isPositive = activeStock.change >= 0;
-  const isSimulatedIntraday =
-    historyMeta?.data_source === "DEMO" || ["5m", "15m", "1H", "4H"].includes(timeframe);
+  const isIntradayTimeframe = ["5m", "15m", "1H", "4H"].includes(timeframe);
+
+  const sourceUpdatedLabel = lastListUpdated
+    ? new Date(lastListUpdated).toLocaleTimeString("en-GB", {
+        timeZone: "Asia/Karachi",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      })
+    : "--:--:--";
+  const checkedAtLabel = lastCheckedAt
+    ? new Date(lastCheckedAt).toLocaleTimeString("en-GB", {
+        timeZone: "Asia/Karachi",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      })
+    : "--:--:--";
+  const sourceDateStr = lastListUpdated
+    ? new Date(lastListUpdated).toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" })
+    : null;
+  const todayPktStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
+  const sourceStaleMs = lastListUpdated ? Date.now() - new Date(lastListUpdated).getTime() : 0;
+  const isSourceStale =
+    schedule.marketIsOpen &&
+    lastListUpdated !== null &&
+    ((sourceDateStr !== null && sourceDateStr < todayPktStr) || sourceStaleMs > 5 * 60 * 1000);
 
   return (
     <div className="tv-workspace">
@@ -880,16 +933,6 @@ export function Market() {
             {listRefreshError && (
               <span className="tv-wl-error-chip" title={listRefreshError}>
                 {listRefreshError}
-              </span>
-            )}
-            {isSimulatedIntraday && (
-              <span
-                className="tv-simulated-badge"
-                title={
-                  historyMeta?.high_low_note || "Simulated intraday bars derived from PSX daily OHLCV"
-                }
-              >
-                Simulated
               </span>
             )}
           </div>
@@ -932,7 +975,11 @@ export function Market() {
 
         {/* Chart Body */}
         <div className="tv-chart-host-wrap">
-          {loadingChart && bars.length === 0 ? (
+          {isIntradayTimeframe || (!loadingChart && bars.length === 0 && !chartError) ? (
+            <div className="tv-chart-state">
+              <p className="tv-error-msg">Real intraday data not available</p>
+            </div>
+          ) : loadingChart && bars.length === 0 ? (
             <div className="tv-chart-state">
               <LoadingState label={`Loading ${selectedSymbol} ${timeframe} market chart…`} />
             </div>
@@ -969,15 +1016,20 @@ export function Market() {
           </span>
         </div>
 
-        <div className={`tv-wl-status-meta ${listRefreshError ? "is-error" : ""}`}>
+        <div className={`tv-wl-status-meta ${listRefreshError || isSourceStale ? "is-error" : ""}`}>
           {listRefreshError ? (
             <span>{listRefreshError}</span>
           ) : (
-            <span>
-              Last updated:{" "}
-              {lastListUpdated ? formatTimeHHMM(lastListUpdated) : "--:--"} PKT
-              {!schedule.marketIsOpen ? " · Market closed" : ""}
-            </span>
+            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+              <span>
+                Last updated: {sourceUpdatedLabel} PKT
+                {!schedule.marketIsOpen ? " · Market closed" : ""}
+              </span>
+              <span style={{ fontSize: "10px", opacity: 0.78 }}>
+                Checked at {checkedAtLabel}
+                {isSourceStale ? " · Source data not updating" : ""}
+              </span>
+            </div>
           )}
         </div>
 
@@ -1195,7 +1247,13 @@ export function Market() {
                       selectStock(stk.symbol);
                     }
                   }}
-                  title={`${stk.name} (${stk.sector})`}
+                  title={`${stk.name} (${stk.sector})${
+                    priceChangeTimes[stk.symbol.toUpperCase()]
+                      ? ` · Last price change: ${priceChangeTimes[stk.symbol.toUpperCase()]} PKT`
+                      : stk.updated_at
+                      ? ` · Source: ${stk.updated_at}`
+                      : ""
+                  }`}
                 >
                   <span className="tv-wl-sym-cell">
                     <button
@@ -1212,8 +1270,11 @@ export function Market() {
                     </button>
                     <span className="tv-wl-sym">{stk.symbol}</span>
                   </span>
-                  <span className="tv-wl-last">
-                    {hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}
+                  <span className="tv-wl-last" style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.15 }}>
+                    <span>{hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}</span>
+                    {priceChangeTimes[stk.symbol.toUpperCase()] && (
+                      <small style={{ fontSize: "9px", opacity: 0.7 }}>{priceChangeTimes[stk.symbol.toUpperCase()]}</small>
+                    )}
                   </span>
                   <span className={`tv-wl-chg ${hasNoQuoteData(stk) ? "" : pos ? "tv-up" : "tv-down"}`}>
                     {hasNoQuoteData(stk) ? "—" : `${pos ? "+" : ""}${stk.change_pct.toFixed(2)}%`}

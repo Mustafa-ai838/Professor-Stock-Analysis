@@ -135,6 +135,7 @@ export interface HealthStatus {
   market_is_open?: boolean;
   market_hours?: MarketHoursConfig;
   last_updated: string | null;
+  checked_at?: string | null;
   frontend_poll_interval_seconds: number;
 }
 
@@ -164,6 +165,7 @@ export interface BatchQuotesResponse {
   market_status?: string;
   market_is_open?: boolean;
   last_updated?: string | null;
+  checked_at?: string | null;
   freshness_status?: FreshnessStatus;
   cache_status?: string;
 }

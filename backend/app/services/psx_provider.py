@@ -1,6 +1,7 @@
 """Backend-only adapter for the documented, delayed PSX Lens REST API."""
 
 import html as _html_mod
+from html.parser import HTMLParser
 import math
 import os
 import re
@@ -170,23 +171,33 @@ class PSXLensProviderAdapter:
 
     @staticmethod
     def _parse_psx_summary_html(raw: str, session_date: str, fetched_at: str) -> dict:
-        """Parse psx.com.pk/market-summary/ HTML into quotes + indices dicts."""
+        """Parse psx.com.pk/market-summary/ HTML using HTMLParser into quotes + indices + source timestamp."""
 
-        def _n(s: str) -> float | None:
-            """Strip commas/whitespace and convert to float, return None on failure."""
+        def _n(s: str | None) -> float | None:
+            if not s:
+                return None
+            cleaned = s.replace(",", "").strip()
+            if not cleaned or cleaned in {"-", "--", "N/A"}:
+                return None
             try:
-                return float(s.replace(",", "").strip())
-            except (ValueError, AttributeError):
+                val = float(cleaned)
+                return val if math.isfinite(val) else None
+            except ValueError:
                 return None
 
+        # Extract the exchange's own timestamp embedded in PSX market-summary HTML (e.g. "2026-11-30 12:14:05")
+        source_timestamp: str | None = None
+        m_src = re.search(r'(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})', raw)
+        if m_src:
+            session_date = m_src.group(1)
+            source_timestamp = f"{m_src.group(1)}T{m_src.group(2)}+05:00"
+
         # ---- index cards ------------------------------------------------
-        # Pattern: <h3>KSE100</h3> <h4>VALUE</h4> ... <h5 class="up/down">CHANGE</h5>
-        #          <h6 class="up/down">(PCT%)</h6>
         indices: dict[str, dict] = {}
         for m in re.finditer(
             r'<h3[^>]*>(\w+)</h3>\s*<h4[^>]*>([\d.,]+)</h4>.*?'
-            r'<h5(?:\s+class="([^"]*)")?[^>]*>\s*([\d.,]+)\s*</h5>.*?'
-            r'<h6(?:\s+class="([^"]*)")?[^>]*>\s*\(?([\d.]+)%?\)?\s*</h6>',
+            r'<h5(?:\s+class="([^"]*)")?[^>]*>\s*([+-]?[\d.,]+)\s*</h5>.*?'
+            r'<h6(?:\s+class="([^"]*)")?[^>]*>\s*\(?([+-]?[\d.]+)%?\)?\s*</h6>',
             raw,
             re.S,
         ):
@@ -198,9 +209,9 @@ class PSXLensProviderAdapter:
             change_pct = _n(m.group(6))
             if value is None or change is None or change_pct is None:
                 continue
-            if "down" in sign_cls:
+            if "down" in sign_cls or change < 0:
                 change = -abs(change)
-            if "down" in pct_cls:
+            if "down" in pct_cls or change_pct < 0:
                 change_pct = -abs(change_pct)
             indices[idx_id] = {
                 "index_id": idx_id,
@@ -209,49 +220,69 @@ class PSXLensProviderAdapter:
                 "change_pct": round(change_pct, 2),
             }
 
-        # ---- stock rows --------------------------------------------------
-        # Pattern per row:
-        #  <td class="dataportal" data-srip="SYM">Name</td>
-        #  <td>LDCP</td><td>Open</td><td>High</td><td>Low</td><td>Current</td>
-        #  <td> <span class="increase-rate/decrease-rate"></span> CHANGE</td>
-        #  <td>VOLUME</td>
+        # ---- stock rows via HTMLParser (handles positive, negative '-0.33', zero, etc.) ----
+        class _PSXTableParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.in_tr = False
+                self.in_td = False
+                self.current_sym: str | None = None
+                self.cells: list[str] = []
+                self.cell_buf: list[str] = []
+                self.rows: list[tuple[str, list[str]]] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                t = tag.lower()
+                if t == "tr":
+                    self.in_tr = True
+                    self.current_sym = None
+                    self.cells = []
+                elif t == "td" and self.in_tr:
+                    self.in_td = True
+                    self.cell_buf = []
+                    for k, v in attrs:
+                        if k.lower() == "data-srip" and v:
+                            self.current_sym = v.strip().upper()
+
+            def handle_data(self, data: str) -> None:
+                if self.in_td:
+                    self.cell_buf.append(data)
+
+            def handle_endtag(self, tag: str) -> None:
+                t = tag.lower()
+                if t == "td" and self.in_td:
+                    self.in_td = False
+                    self.cells.append("".join(self.cell_buf).strip())
+                elif t == "tr" and self.in_tr:
+                    self.in_tr = False
+                    if self.current_sym and len(self.cells) >= 8:
+                        self.rows.append((self.current_sym, self.cells))
+
+        parser = _PSXTableParser()
+        parser.feed(raw)
+
+        row_ts = source_timestamp or fetched_at
         quotes: dict[str, dict] = {}
-        row_re = re.compile(
-            r'data-srip="([A-Z0-9]+)"[^>]*>([^<]*)</td>'   # sym, name
-            r'(?:\s*<td[^>]*>([\d.,]*)</td>){0,1}'          # LDCP (optional)
-            r'\s*<td[^>]*>([\d.,]*)</td>'                   # open
-            r'\s*<td[^>]*>([\d.,]*)</td>'                   # high
-            r'\s*<td[^>]*>([\d.,]*)</td>'                   # low
-            r'\s*<td[^>]*>([\d.,]*)</td>'                   # current
-            r'\s*<td[^>]*>\s*<span class="([^"]+)"></span>\s*([\d.,]*)\s*</td>'  # change
-            r'\s*<td[^>]*>([\d.,]*)</td>',                  # volume
-            re.S,
-        )
-        for m in row_re.finditer(raw):
-            sym = m.group(1).strip().upper()
-            if not sym:
-                continue
-            ldcp = _n(m.group(3))
-            open_ = _n(m.group(4))
-            high = _n(m.group(5))
-            low = _n(m.group(6))
-            current = _n(m.group(7))
-            change_cls = (m.group(8) or "").lower()
-            change_raw = _n(m.group(9))
-            volume = _n(m.group(10))
+        for sym, cells in parser.rows:
+            # cells = [Name, LDCP, Open, High, Low, Current, Change, Volume]
+            ldcp = _n(cells[1])
+            open_ = _n(cells[2])
+            high = _n(cells[3])
+            low = _n(cells[4])
+            current = _n(cells[5])
+            change_raw = _n(cells[6])
+            volume = _n(cells[7])
             if current is None or current <= 0:
                 continue
-            if change_raw is not None and "decrease" in change_cls:
-                change_raw = -abs(change_raw)
-            change_pct = None
+            if change_raw is None and ldcp is not None and ldcp > 0:
+                change_raw = round(current - ldcp, 2)
+            change_pct = 0.0
             if change_raw is not None and ldcp is not None and ldcp > 0:
                 change_pct = round((change_raw / ldcp) * 100, 2)
             elif change_raw is not None and current > 0:
                 ref = current - change_raw
                 if ref > 0:
                     change_pct = round((change_raw / ref) * 100, 2)
-            if change_pct is None:
-                change_pct = 0.0
             quotes[sym] = {
                 "symbol": sym,
                 "price": round(current, 2),
@@ -259,49 +290,43 @@ class PSXLensProviderAdapter:
                 "open": round(open_, 2) if open_ is not None else None,
                 "high": round(high, 2) if high is not None else None,
                 "low": round(low, 2) if low is not None else None,
-                "change": round(change_raw, 2) if change_raw is not None else None,
+                "change": round(change_raw, 2) if change_raw is not None else 0.0,
                 "change_pct": change_pct,
                 "volume": int(volume) if volume is not None else None,
                 "last_traded": session_date,
-                "updated_at": fetched_at,
+                "updated_at": row_ts,
             }
 
-        return {"indices": indices, "quotes": quotes, "fetched_at": fetched_at, "session_date": session_date}
+        return {
+            "indices": indices,
+            "quotes": quotes,
+            "source_timestamp": source_timestamp,
+            "fetched_at": fetched_at,
+            "session_date": session_date,
+        }
 
     def _psx_live_summary(self) -> dict | None:
         """
-        Fetch and cache the live psx.com.pk market summary page.
-        Returns parsed data or None on any error (graceful degradation).
-        Only active when using a real ProviderHttpClient (never in unit tests).
-        Only activated when today's PKT date is newer than the PSX Lens last_updated date,
-        indicating PSX Lens is behind.
+        Fetch the live psx.com.pk market summary page fresh (NO cache / no-store).
+        Returns parsed data or None on error. Only runs with real ProviderHttpClient.
         """
-        # Guard: only run with real HTTP client (not FakeHttp in unit tests)
         if not isinstance(self._http, ProviderHttpClient):
             return None
-
         try:
             now_pkt = datetime.now(_PKT)
             today_pkt = now_pkt.strftime("%Y-%m-%d")
-
-            def load() -> dict:
-                fetched_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
-                resp = self._http._client.get(
-                    "https://www.psx.com.pk/market-summary/",
-                    headers={"User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)"},
-                    timeout=10,
-                )
-                resp.raise_for_status()
-                raw = resp.text
-                parsed = self._parse_psx_summary_html(raw, today_pkt, fetched_at)
-                return {"payload": parsed, "last_updated": fetched_at}
-
-            cache_key = f"psx:live-summary:{today_pkt}"
-            result = market_data_cache.get_or_load(cache_key, "quote", load)
-            if not isinstance(result.value, dict) or not isinstance(result.value.get("payload"), dict):
-                return None
-            parsed = result.value["payload"]
-            # Only use if it has quotes and they're for today
+            fetched_at = now_pkt.replace(microsecond=0).isoformat()
+            resp = self._http._client.get(
+                "https://www.psx.com.pk/market-summary/",
+                headers={
+                    "User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)",
+                    "Cache-Control": "no-cache, no-store",
+                    "Pragma": "no-cache",
+                },
+                timeout=12,
+            )
+            resp.raise_for_status()
+            parsed = self._parse_psx_summary_html(resp.text, today_pkt, fetched_at)
             if not parsed.get("quotes") or parsed.get("session_date") != today_pkt:
                 return None
             return parsed
@@ -341,16 +366,19 @@ class PSXLensProviderAdapter:
             cache_status = "STALE" if "STALE" in {freshness["cache_status"], status_cache.cache_status} else freshness["cache_status"]
             is_open = self._is_effective_market_open(bool(status["is_open"]))
             last_updated = freshness["last_updated"]
-            # Overlay: use live PSX timestamp when available
+            checked_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
+            # Overlay: use real PSX source timestamp when available
             live = self._psx_live_summary()
             if live is not None:
-                last_updated = live.get("fetched_at") or last_updated
+                last_updated = live.get("source_timestamp") or live.get("fetched_at") or last_updated
+                checked_at = live.get("fetched_at") or checked_at
                 is_open = True
             return {
                 "data_status": "LIVE" if live is not None else ("STALE" if cache_status == "STALE" else freshness["freshness_status"]),
                 "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
                 "market_is_open": is_open,
                 "last_updated": last_updated,
+                "checked_at": checked_at,
             }
         except DataUnavailable:
             return {
@@ -584,7 +612,8 @@ class PSXLensProviderAdapter:
                             stock[field] = val
                 updated_stocks.append(stock)
             bundle["stocks"] = updated_stocks
-            bundle["last_updated"] = live.get("fetched_at") or bundle.get("last_updated")
+            bundle["last_updated"] = live.get("source_timestamp") or live.get("fetched_at") or bundle.get("last_updated")
+            bundle["checked_at"] = live.get("fetched_at")
             bundle["freshness_status"] = "LIVE"
             # Overlay KSE indices in board
             live_indices = live.get("indices", {})
@@ -836,9 +865,11 @@ class PSXLensProviderAdapter:
 
         # Apply live overlay from psx.com.pk
         live = self._psx_live_summary()
+        checked_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
         if live is not None and live.get("quotes"):
             live_quotes = live["quotes"]
-            live_fetched = live.get("fetched_at")
+            live_ts = live.get("source_timestamp") or live.get("fetched_at")
+            checked_at = live.get("fetched_at") or checked_at
             new_items = []
             for row in ordered_items:
                 sym = row.get("symbol", "").upper()
@@ -879,7 +910,7 @@ class PSXLensProviderAdapter:
                 else:
                     new_missing.append(sym)
             missing = new_missing
-            last_updated = live_fetched or last_updated
+            last_updated = live_ts or last_updated
             freshness_status = "LIVE"
             is_open = True
 
@@ -891,6 +922,7 @@ class PSXLensProviderAdapter:
             "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
             "market_is_open": is_open,
             "last_updated": last_updated,
+            "checked_at": checked_at,
             "freshness_status": freshness_status,
             "cache_status": cache_status,
         }
@@ -1296,9 +1328,9 @@ class PSXLensProviderAdapter:
 
         is_intraday = requested in {"5M", "15M", "1H", "4H"}
         if is_intraday:
-            items = self._simulate_intraday_from_daily(normalized, daily_items, requested)
-            freshness_status = "DEMO"
-            high_low_note = "Intraday bars simulated within verified PSX daily OHLCV (PSX Lens provides EOD history only)."
+            items = []
+            freshness_status = "UNAVAILABLE"
+            high_low_note = "Real intraday data not available"
         elif requested == "1W":
             items = self._aggregate_weekly(daily_items)
             freshness_status = self._freshness_status(

@@ -2,7 +2,7 @@ import json
 import secrets
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
@@ -162,8 +162,14 @@ def _rsi(closes: list[float]) -> float | None:
     return calculate_indicators(closes)["latest_rsi"]
 
 
+def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+
+
 @router.get("/health")
-def health(db: Session = Depends(get_db)):
+def health(response: Response, db: Session = Depends(get_db)):
+    _no_store(response)
     db.execute(select(1))
     market_hours = market_data_config.market_hours_dict()
     if _uses_psx_lens():
@@ -176,6 +182,7 @@ def health(db: Session = Depends(get_db)):
             "market_is_open": bool(status.get("market_is_open")),
             "market_hours": market_hours,
             "last_updated": status["last_updated"],
+            "checked_at": status.get("checked_at"),
             "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
         }
     latest_update = db.scalar(select(func.max(Stock.updated_at)))
@@ -230,7 +237,8 @@ def current_user(
 
 
 @router.get("/market/overview")
-def market_overview(db: Session = Depends(get_db)):
+def market_overview(response: Response, db: Session = Depends(get_db)):
+    _no_store(response)
     if _uses_psx_lens():
         try:
             return provider.market_overview()
@@ -263,9 +271,11 @@ def market_overview(db: Session = Depends(get_db)):
 
 @router.get("/quotes")
 def batch_quotes(
+    response: Response,
     symbols: str = "",
     db: Session = Depends(get_db),
 ):
+    _no_store(response)
     requested = [s.strip().upper() for s in symbols.split(",") if s.strip()]
     if _uses_psx_lens():
         try:
@@ -327,7 +337,8 @@ def list_stocks(
 
 
 @router.get("/stocks/{symbol}")
-def stock_detail(symbol: str, db: Session = Depends(get_db)):
+def stock_detail(symbol: str, response: Response, db: Session = Depends(get_db)):
+    _no_store(response)
     normalized_symbol = symbol.upper()
     if _uses_psx_lens():
         try:
@@ -367,9 +378,11 @@ def stock_detail(symbol: str, db: Session = Depends(get_db)):
 @router.get("/stocks/{symbol}/history")
 def stock_history(
     symbol: str,
+    response: Response,
     range: str = "1Y",
     db: Session = Depends(get_db),
 ):
+    _no_store(response)
     requested = range.upper()
     days = RANGE_DAYS.get(requested)
     if days is None:
