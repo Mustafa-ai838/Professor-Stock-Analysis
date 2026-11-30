@@ -574,6 +574,11 @@ export function TradingViewChart({
           from: cleanBars.length - visibleCount - 0.5,
           to: cleanBars.length + 2.5,
         });
+      } else if (cleanBars.length < 25) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: cleanBars.length - 30,
+          to: cleanBars.length + 5,
+        });
       } else {
         chart.timeScale().fitContent();
       }
