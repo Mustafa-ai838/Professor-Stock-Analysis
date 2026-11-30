@@ -7,6 +7,7 @@ import { Screener } from "./pages/Screener";
 import { Watchlist } from "./pages/Watchlist";
 import { StockDetail } from "./pages/StockDetail";
 import { SectorAnalysis } from "./pages/SectorAnalysis";
+import { SectorReturns } from "./pages/SectorReturns";
 import { StockAnalysis } from "./pages/StockAnalysis";
 import { News } from "./pages/News";
 import { Portfolio } from "./pages/Portfolio";
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="watchlist" element={<Watchlist />} />
         <Route path="stocks/:symbol" element={<StockDetail />} />
         <Route path="sectors" element={<SectorAnalysis />} />
+        <Route path="sector-returns" element={<SectorReturns />} />
         <Route path="stock-analysis" element={<StockAnalysis />} />
         <Route path="news" element={<News />} />
         <Route path="portfolio" element={<Protected><Portfolio /></Protected>} />

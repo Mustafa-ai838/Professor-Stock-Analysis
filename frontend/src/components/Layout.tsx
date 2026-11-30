@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BriefcaseBusiness,
+  Crown,
   Filter,
   LayoutDashboard,
   Newspaper,
@@ -26,6 +27,7 @@ const navItems = [
   { to: "/watchlist", label: "Watchlist", sidebarLabel: "Watchlist", icon: Star },
   { to: "/stock-analysis", label: "Stock Analysis", sidebarLabel: "Stock Analysis", icon: Activity },
   { to: "/sectors", label: "Sector Analysis", sidebarLabel: "Sector Analysis", icon: PieChart },
+  { to: "/sector-returns", label: "Sector Returns", sidebarLabel: "Sector Returns", icon: Crown },
   { to: "/news", label: "News", sidebarLabel: "News", icon: Newspaper },
   { to: "/portfolio", label: "Portfolio", sidebarLabel: "Portfolio", icon: BriefcaseBusiness },
   { to: "/settings", label: "Settings", sidebarLabel: "Settings", icon: Settings },
@@ -128,6 +130,10 @@ export function Layout() {
             <NavLink to="/stock-analysis" className="chart-topbar-pill tv-light-nav-link">
               <Activity size={13} />
               <span>Stock Analysis</span>
+            </NavLink>
+            <NavLink to="/sector-returns" className="chart-topbar-pill tv-light-nav-link">
+              <Crown size={13} />
+              <span>Sector Returns</span>
             </NavLink>
           </nav>
 

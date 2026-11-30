@@ -4801,4 +4801,212 @@ select option { background: #0d1a2a; }
   }
 }
 
+/* PSX Sector Returns Page Structure */
+.sr-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sr-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid #1e293b;
+}
+
+.sr-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+
+.sr-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sr-tab-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #1e293b;
+  background: #0d1624;
+  color: #94a3b8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.sr-tab-btn:hover {
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+.sr-tab-btn.active {
+  background: #10b981;
+  color: #022c22;
+  border-color: #10b981;
+}
+
+.sr-panel-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.sr-chart-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 22px 18px;
+  border-radius: 10px;
+  border: 1px dashed #26384d;
+  background: rgba(10, 18, 30, 0.65);
+  color: #cbd5e1;
+}
+
+.sr-chart-placeholder-sm {
+  padding: 16px 14px;
+}
+
+.sr-chart-placeholder strong {
+  display: block;
+  font-size: 14px;
+  color: #f8fafc;
+}
+
+.sr-chart-placeholder p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.sr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.sr-table th,
+.sr-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid #162235;
+  text-align: left;
+}
+
+.sr-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.sr-num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-kings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.sr-king-card {
+  background: #0b1422;
+  border: 1px solid #1a2940;
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sr-king-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #162235;
+}
+
+.sr-king-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sr-king-title h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.sr-king-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.sr-king-median {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.sr-king-median small {
+  display: block;
+  font-size: 10px;
+  color: #64748b;
+}
+
+.sr-king-median strong {
+  font-size: 13px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-king-stocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sr-king-stock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.7);
+  font-size: 12.5px;
+}
+
+.sr-king-sym {
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.sr-king-ret {
+  font-variant-numeric: tabular-nums;
+}
+
 
