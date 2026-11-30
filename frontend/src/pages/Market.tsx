@@ -1272,19 +1272,6 @@ export function Market() {
                       <Star size={11} fill={isFav ? "#eab308" : "none"} />
                     </button>
                     <span className="tv-wl-sym">{stk.symbol}</span>
-                    {priceChangeTimes[stk.symbol.toUpperCase()] && (
-                      <small
-                        style={{
-                          fontSize: "9px",
-                          lineHeight: 1,
-                          opacity: 0.65,
-                          flexShrink: 0,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
-                      >
-                        {priceChangeTimes[stk.symbol.toUpperCase()].slice(0, 5)}
-                      </small>
-                    )}
                   </span>
                   <span className="tv-wl-last">
                     {hasNoQuoteData(stk) ? "No data" : formatNumber(stk.price)}
