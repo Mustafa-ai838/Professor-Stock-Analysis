@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../services/api";
 import type { BatchQuoteItem, HealthStatus, MarketHoursConfig, Stock } from "../types";
 
-const fallbackPollSeconds = Number(import.meta.env.VITE_FRONTEND_POLL_INTERVAL ?? "60");
+const fallbackPollSeconds = Number(import.meta.env.VITE_FRONTEND_POLL_INTERVAL ?? "15");
 const DEFAULT_POLL_SECONDS =
-  Number.isFinite(fallbackPollSeconds) && fallbackPollSeconds >= 1 ? fallbackPollSeconds : 60;
+  Number.isFinite(fallbackPollSeconds) && fallbackPollSeconds >= 1 ? fallbackPollSeconds : 15;
 
 const DEFAULT_HOURS: MarketHoursConfig = {
   timezone: "Asia/Karachi",

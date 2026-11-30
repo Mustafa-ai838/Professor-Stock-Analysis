@@ -93,10 +93,10 @@ class MarketDataConfig:
         except ZoneInfoNotFoundError as error:
             raise RuntimeError(f"Unknown MARKET_TIMEZONE: {tz_name}") from error
         return cls(
-            frontend_poll_interval=_positive_int("FRONTEND_POLL_INTERVAL", 60),
-            quote_cache_ttl=_positive_int("QUOTE_CACHE_TTL", 45),
-            freshness_cache_ttl=_positive_int("FRESHNESS_CACHE_TTL", 60),
-            historical_cache_ttl=_positive_int("HISTORICAL_CACHE_TTL", 30),
+            frontend_poll_interval=_positive_int("FRONTEND_POLL_INTERVAL", 15),
+            quote_cache_ttl=_positive_int("QUOTE_CACHE_TTL", 15),
+            freshness_cache_ttl=_positive_int("FRESHNESS_CACHE_TTL", 15),
+            historical_cache_ttl=_positive_int("HISTORICAL_CACHE_TTL", 15),
             dividend_cache_ttl=_positive_int("DIVIDEND_CACHE_TTL", 86400),
             financial_cache_ttl=_positive_int("FINANCIAL_CACHE_TTL", 86400),
             sector_cache_ttl=_positive_int("SECTOR_CACHE_TTL", 300),
