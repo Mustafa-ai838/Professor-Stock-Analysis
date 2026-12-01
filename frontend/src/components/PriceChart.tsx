@@ -59,38 +59,61 @@ export function PriceChart({ symbol, compact = false }: { symbol: string; compac
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cachedHistory = api.getCachedHistory(symbol, range);
+    const cachedInd = api.getCachedIndicators(symbol);
+    const mapChartPoints = (
+      history: { items: PricePoint[]; last_updated?: string | null; data_source: string; freshness_status?: string },
+      indicators: Record<string, unknown>,
+    ) => {
+      const arrays = indicators as {
+        rsi?: Array<number | null>;
+        sma20?: Array<number | null>;
+        bollinger?: { upper?: Array<number | null>; lower?: Array<number | null> };
+        macd?: Array<number | null>;
+        macd_signal?: Array<number | null>;
+      };
+      const offset = Math.max(0, (arrays.rsi?.length ?? 0) - history.items.length);
+      return history.items.map((point, index) => {
+        const indicatorIndex = index + offset;
+        return {
+          ...point,
+          rsi: arrays.rsi?.[indicatorIndex] ?? null,
+          sma20: arrays.sma20?.[indicatorIndex] ?? null,
+          upper: arrays.bollinger?.upper?.[indicatorIndex] ?? null,
+          lower: arrays.bollinger?.lower?.[indicatorIndex] ?? null,
+          macd: arrays.macd?.[indicatorIndex] ?? null,
+          macdSignal: arrays.macd_signal?.[indicatorIndex] ?? null,
+        };
+      });
+    };
+
+    if (cachedHistory && cachedHistory.items.length > 0) {
+      const mappedCached = mapChartPoints(cachedHistory, cachedInd ?? {});
+      setPoints(mappedCached);
+      setLastUpdated(cachedHistory.last_updated ?? "");
+      setDataSource(cachedHistory.data_source);
+      setFreshnessStatus(cachedHistory.freshness_status ?? "DELAYED");
+      setActiveIndex(Math.max(0, mappedCached.length - 1));
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError("");
-    Promise.all([api.history(symbol, range), api.indicators(symbol)])
+    Promise.all([api.history(symbol, range), cachedInd ? Promise.resolve(cachedInd) : api.indicators(symbol)])
       .then(([history, indicators]) => {
         if (!active) return;
-        const arrays = indicators as {
-          rsi?: Array<number | null>;
-          sma20?: Array<number | null>;
-          bollinger?: { upper?: Array<number | null>; lower?: Array<number | null> };
-          macd?: Array<number | null>;
-          macd_signal?: Array<number | null>;
-        };
-        const offset = Math.max(0, (arrays.rsi?.length ?? 0) - history.items.length);
-        const mapped = history.items.map((point, index) => {
-          const indicatorIndex = index + offset;
-          return {
-            ...point,
-            rsi: arrays.rsi?.[indicatorIndex] ?? null,
-            sma20: arrays.sma20?.[indicatorIndex] ?? null,
-            upper: arrays.bollinger?.upper?.[indicatorIndex] ?? null,
-            lower: arrays.bollinger?.lower?.[indicatorIndex] ?? null,
-            macd: arrays.macd?.[indicatorIndex] ?? null,
-            macdSignal: arrays.macd_signal?.[indicatorIndex] ?? null,
-          };
-        });
+        const mapped = mapChartPoints(history, indicators);
         setPoints(mapped);
         setLastUpdated(history.last_updated ?? "");
         setDataSource(history.data_source);
         setFreshnessStatus(history.freshness_status ?? "DELAYED");
         setActiveIndex(Math.max(0, mapped.length - 1));
       })
-      .catch((cause: unknown) => { if (active) setError(cause instanceof ApiError ? cause.message : "Could not load chart data."); })
+      .catch((cause: unknown) => {
+        if (active && !cachedHistory) {
+          setError(cause instanceof ApiError ? cause.message : "Could not load chart data.");
+        }
+      })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [symbol, range]);

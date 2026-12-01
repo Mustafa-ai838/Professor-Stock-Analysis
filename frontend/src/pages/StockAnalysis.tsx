@@ -67,6 +67,13 @@ export function StockAnalysis() {
 
   const loadSelectedStock = useCallback(async () => {
     const currentRequestId = ++requestId.current;
+    const cachedStock = api.getCachedStock(symbol);
+    const cachedInd = api.getCachedIndicators(symbol);
+    if (cachedStock) {
+      setStock(cachedStock);
+      if (cachedInd) setIndicators(cachedInd);
+      setLoading(false);
+    }
     try {
       const [stockData, indicatorData] = await Promise.all([
         api.stock(symbol),
@@ -77,7 +84,7 @@ export function StockAnalysis() {
       setIndicators(indicatorData);
       setError("");
     } catch (cause) {
-      if (currentRequestId === requestId.current) {
+      if (currentRequestId === requestId.current && !cachedStock) {
         setError(cause instanceof Error ? cause.message : "Could not load stock data.");
       }
     } finally {
@@ -87,12 +94,27 @@ export function StockAnalysis() {
 
   useEffect(() => {
     requestId.current += 1;
-    setLoading(true);
+    const cachedStock = api.getCachedStock(symbol);
+    const cachedInd = api.getCachedIndicators(symbol);
     setError("");
     setWatchlistMessage("");
-    setStock(null);
-    setIndicators(null);
+    if (cachedStock) {
+      setStock(cachedStock);
+      setIndicators(cachedInd);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setStock(null);
+      setIndicators(null);
+    }
   }, [symbol]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void api.preloadPopularStocks(popularSymbols, "1M");
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, []);
 
   usePolling(loadSelectedStock);
 

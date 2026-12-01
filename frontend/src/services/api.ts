@@ -13,7 +13,52 @@ const API_URL =
   import.meta.env.VITE_API_URL ??
   (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
 const inFlightGets = new Map<string, Promise<unknown>>();
+const responseCache = new Map<string, unknown>();
+const MAX_CACHE_ENTRIES = 200;
+const SESSION_CACHE_PREFIX = "psa_api_cache_v1:";
+const prefetchedKeys = new Set<string>();
 let mutationEpoch = 0;
+
+function readSwrCache<T>(path: string): T | null {
+  if (responseCache.has(path)) {
+    return responseCache.get(path) as T;
+  }
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_CACHE_PREFIX}${path}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as T;
+      responseCache.set(path, parsed);
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSwrCache(path: string, value: unknown): void {
+  if (
+    !path.startsWith("/stocks/") &&
+    !path.startsWith("/market/overview") &&
+    !path.startsWith("/sectors") &&
+    !path.startsWith("/news")
+  ) {
+    return;
+  }
+  if (responseCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = responseCache.keys().next().value;
+    if (oldest !== undefined) responseCache.delete(oldest);
+  }
+  responseCache.set(path, value);
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length <= 180_000) {
+      sessionStorage.setItem(`${SESSION_CACHE_PREFIX}${path}`, serialized);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -74,7 +119,10 @@ function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const existing = inFlightGets.get(key);
   if (existing) return existing as Promise<T>;
 
-  const pending = performRequest<T>(path, options);
+  const pending = performRequest<T>(path, options).then((res) => {
+    writeSwrCache(path, res);
+    return res;
+  });
   inFlightGets.set(key, pending);
   void pending.then(
     () => { if (inFlightGets.get(key) === pending) inFlightGets.delete(key); },
@@ -180,4 +228,49 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getCachedStock: (symbol: string): StockDetail | null => {
+    if (!symbol) return null;
+    return readSwrCache<StockDetail>(`/stocks/${encodeURIComponent(symbol.toUpperCase())}`);
+  },
+  getCachedHistory: (symbol: string, range: string): HistoryResponse | null => {
+    if (!symbol) return null;
+    return readSwrCache<HistoryResponse>(
+      `/stocks/${encodeURIComponent(symbol.toUpperCase())}/history?range=${range.toUpperCase()}`,
+    );
+  },
+  getCachedIndicators: (symbol: string): Record<string, unknown> | null => {
+    if (!symbol) return null;
+    return readSwrCache<Record<string, unknown>>(`/stocks/${encodeURIComponent(symbol.toUpperCase())}/indicators`);
+  },
+  prefetchStock: (symbol: string, range = "1W"): void => {
+    const sym = symbol.trim().toUpperCase();
+    const rng = range.toUpperCase();
+    if (!sym) return;
+    const key = `${sym}:${rng}`;
+    if (prefetchedKeys.has(key)) return;
+    prefetchedKeys.add(key);
+    void api.stock(sym).catch(() => {});
+    if (!["5M", "15M"].includes(rng)) {
+      void api.history(sym, rng).catch(() => {});
+    }
+  },
+  preloadPopularStocks: async (symbols: string[], range = "1W"): Promise<void> => {
+    const clean = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+    const rng = range.toUpperCase();
+    for (let i = 0; i < clean.length; i += 2) {
+      const batch = clean.slice(i, i + 2);
+      await Promise.allSettled(
+        batch.flatMap((sym) => {
+          const tasks: Promise<unknown>[] = [];
+          if (!readSwrCache(`/stocks/${encodeURIComponent(sym)}`)) {
+            tasks.push(api.stock(sym));
+          }
+          if (!readSwrCache(`/stocks/${encodeURIComponent(sym)}/history?range=${rng}`)) {
+            tasks.push(api.history(sym, rng));
+          }
+          return tasks;
+        }),
+      );
+    }
+  },
 };

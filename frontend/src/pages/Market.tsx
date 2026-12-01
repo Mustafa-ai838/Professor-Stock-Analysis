@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChevronDown, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail } from "../types";
 import { formatNumber, LoadingState } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
-import { TradingViewChart } from "../components/chart/TradingViewChart";
+
+const TradingViewChart = lazy(() =>
+  import("../components/chart/TradingViewChart").then((m) => ({ default: m.TradingViewChart })),
+);
 import {
   IndicatorSettingsModal,
   IndicatorsMenu,
@@ -571,13 +574,25 @@ export function Market() {
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [sectorMenuOpen]);
 
-  // Load selected stock header detail + historical chart bars
+  const detailSeqRef = useRef(0);
+  const historySeqRef = useRef(0);
+
+  // Load selected stock header detail instantly from cache when available, then revalidate
   const loadSelectedDetail = useCallback(async () => {
+    const seq = ++detailSeqRef.current;
+    const cached = api.getCachedStock(selectedSymbol);
+    if (cached) {
+      setSelectedDetail(cached);
+    }
     try {
       const detail = await api.stock(selectedSymbol);
-      setSelectedDetail(detail);
+      if (detailSeqRef.current === seq) {
+        setSelectedDetail(detail);
+      }
     } catch {
-      setSelectedDetail(null);
+      if (detailSeqRef.current === seq && !cached) {
+        setSelectedDetail(null);
+      }
     }
   }, [selectedSymbol]);
 
@@ -586,10 +601,31 @@ export function Market() {
   }, [loadSelectedDetail]);
 
   const loadHistory = useCallback(async () => {
-    setLoadingChart(true);
+    const seq = ++historySeqRef.current;
+    const tfUpper = timeframe.toUpperCase();
+    const cached = api.getCachedHistory(selectedSymbol, tfUpper);
     setChartError("");
+    if (cached && cached.items?.length > 0) {
+      setBars(cached.items);
+      setHistoryMeta({
+        symbol: cached.symbol,
+        range: cached.range,
+        data_source: cached.data_source,
+        last_updated: cached.last_updated,
+        last_session: cached.last_session,
+        omitted_bars: cached.omitted_bars,
+        high_low_note: cached.high_low_note,
+        freshness_status: cached.freshness_status,
+        cache_status: cached.cache_status,
+      });
+      setLoadingChart(false);
+    } else {
+      setBars([]);
+      setLoadingChart(true);
+    }
     try {
-      const res = await api.history(selectedSymbol, timeframe.toUpperCase());
+      const res = await api.history(selectedSymbol, tfUpper);
+      if (historySeqRef.current !== seq) return;
       setBars(res.items ?? []);
       setHistoryMeta({
         symbol: res.symbol,
@@ -603,10 +639,15 @@ export function Market() {
         cache_status: res.cache_status,
       });
     } catch (err) {
-      setChartError(err instanceof Error ? err.message : `Failed to load chart data for ${selectedSymbol}.`);
-      setBars([]);
+      if (historySeqRef.current !== seq) return;
+      if (!cached) {
+        setChartError(err instanceof Error ? err.message : `Failed to load chart data for ${selectedSymbol}.`);
+        setBars([]);
+      }
     } finally {
-      setLoadingChart(false);
+      if (historySeqRef.current === seq) {
+        setLoadingChart(false);
+      }
     }
   }, [selectedSymbol, timeframe]);
 
@@ -614,8 +655,19 @@ export function Market() {
     void loadHistory();
   }, [loadHistory]);
 
+  // Background preload popular & watchlist stocks when idle so switching stocks feels instant
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const popular = ["MTL", "UBL", "HBL", "MCB", "OGDC", "PPL", "HUBC", "LUCK", "TPLT"];
+      const wlSyms = watchlistStocksRef.current.slice(0, 8).map((s) => s.symbol);
+      void api.preloadPopularStocks([...wlSyms, ...popular], timeframe);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [watchlistStocks.length, timeframe]);
+
   const selectStock = (sym: string) => {
     const upper = sym.toUpperCase();
+    api.prefetchStock(upper, timeframe);
     setSelectedSymbol(upper);
     setSearchParams({ symbol: upper }, { replace: true });
   };
@@ -978,6 +1030,7 @@ export function Market() {
                   key={tf}
                   type="button"
                   className={`tv-tf-btn ${timeframe === tf ? "active" : ""}`}
+                  onMouseEnter={() => api.prefetchStock(selectedSymbol, tf)}
                   onClick={() => handleSelectTimeframe(tf)}
                 >
                   {tf}
@@ -1010,7 +1063,20 @@ export function Market() {
         {/* Chart Body */}
         <div className="tv-chart-host-wrap">
           {loadingChart && bars.length === 0 ? (
-            <div className="tv-chart-state">
+            <div className="tv-chart-state tv-chart-skeleton">
+              <div className="psa-skel-row">
+                <span className="psa-skel-bar" style={{ width: 90, height: 14 }} />
+                <span className="psa-skel-bar" style={{ width: 140, height: 14 }} />
+              </div>
+              <div className="psa-skel-candles">
+                <span className="psa-skel-bar" style={{ height: "42%" }} />
+                <span className="psa-skel-bar" style={{ height: "68%" }} />
+                <span className="psa-skel-bar" style={{ height: "54%" }} />
+                <span className="psa-skel-bar" style={{ height: "78%" }} />
+                <span className="psa-skel-bar" style={{ height: "61%" }} />
+                <span className="psa-skel-bar" style={{ height: "85%" }} />
+                <span className="psa-skel-bar" style={{ height: "72%" }} />
+              </div>
               <LoadingState label={`Loading ${selectedSymbol} ${timeframe} market chart…`} />
             </div>
           ) : chartError && bars.length === 0 ? (
@@ -1021,16 +1087,18 @@ export function Market() {
               </button>
             </div>
           ) : (
-            <TradingViewChart
-              symbol={selectedSymbol}
-              timeframe={timeframe}
-              bars={bars}
-              indicators={indicators}
-              onUpdateIndicators={handleUpdateIndicators}
-              onOpenSettings={setSettingsTarget}
-              onRemoveMa={handleRemoveMa}
-              onToggleIndicator={handleToggleIndicator}
-            />
+            <Suspense fallback={<div className="tv-chart-state"><LoadingState label={`Loading ${selectedSymbol} ${timeframe} chart…`} /></div>}>
+              <TradingViewChart
+                symbol={selectedSymbol}
+                timeframe={timeframe}
+                bars={bars}
+                indicators={indicators}
+                onUpdateIndicators={handleUpdateIndicators}
+                onOpenSettings={setSettingsTarget}
+                onRemoveMa={handleRemoveMa}
+                onToggleIndicator={handleToggleIndicator}
+              />
+            </Suspense>
           )}
         </div>
       </section>
@@ -1270,6 +1338,8 @@ export function Market() {
                   role="button"
                   tabIndex={0}
                   className={`tv-wl-row ${active ? "active" : ""}`}
+                  onMouseEnter={() => api.prefetchStock(stk.symbol, timeframe)}
+                  onTouchStart={() => api.prefetchStock(stk.symbol, timeframe)}
                   onClick={() => selectStock(stk.symbol)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {

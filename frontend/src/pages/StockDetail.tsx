@@ -28,12 +28,12 @@ type Tab = "Overview" | "Technical Analysis" | "Financials" | "News" | "Company 
 
 export function StockDetail() {
   const { symbol = "" } = useParams();
-  const [stock, setStock] = useState<StockInfo | null>(null);
+  const [stock, setStock] = useState<StockInfo | null>(() => api.getCachedStock(symbol));
   const [dividends, setDividends] = useState<Array<{ ex_date: string; amount: number; currency: string; source?: string; inferred?: boolean }>>([]);
   const [newsList, setNewsList] = useState<Array<{ id: number; headline: string; summary: string; published_at: string; source: string }>>([]);
   const [dividendNote, setDividendNote] = useState("");
   const [tab, setTab] = useState<Tab>("Overview");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !api.getCachedStock(symbol));
   const [error, setError] = useState("");
   const [dividendError, setDividendError] = useState("");
   const [newsError, setNewsError] = useState("");
@@ -43,6 +43,11 @@ export function StockDetail() {
   const load = useCallback(async () => {
     if (!symbol) return;
     const sequence = ++requestSequence.current;
+    const cached = api.getCachedStock(symbol);
+    if (cached) {
+      setStock(cached);
+      setLoading(false);
+    }
     try {
       const result = await api.stock(symbol);
       if (requestSequence.current === sequence) {
@@ -50,7 +55,7 @@ export function StockDetail() {
         setError("");
       }
     } catch (cause) {
-      if (requestSequence.current === sequence) {
+      if (requestSequence.current === sequence && !cached) {
         setError(cause instanceof Error ? cause.message : "Could not refresh stock data.");
       }
     } finally {
@@ -62,7 +67,13 @@ export function StockDetail() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cached = api.getCachedStock(symbol);
+    if (cached) {
+      setStock(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError("");
     setDividendError("");
     setDividends([]);

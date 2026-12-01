@@ -950,16 +950,23 @@ class PSXLensProviderAdapter:
 
     def stock_detail(self, symbol: str) -> dict:
         normalized = symbol.upper()
-        freshness = self.get_freshness()
-        payload, result = self._cached_payload(
-            f"stock:{normalized}",
-            "quote",
-            f"/v1/stocks/{quote(normalized, safe='')}?compact=1",
-            timestamp=lambda value: _timestamp(
-                value.get("quote", {}).get("timestamp")
-                if isinstance(value.get("quote"), dict) else None
-            ),
-        )
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_freshness = pool.submit(self.get_freshness)
+            f_stock = pool.submit(
+                self._cached_payload,
+                f"stock:{normalized}",
+                "quote",
+                f"/v1/stocks/{quote(normalized, safe='')}?compact=1",
+                None,
+                lambda value: _timestamp(
+                    value.get("quote", {}).get("timestamp")
+                    if isinstance(value.get("quote"), dict) else None
+                ),
+            )
+            f_live = pool.submit(self._psx_live_summary)
+            freshness = f_freshness.result()
+            payload, result = f_stock.result()
+            live = f_live.result()
         company = payload.get("company")
         quote_data = payload.get("quote")
         if not isinstance(company, dict) or not isinstance(quote_data, dict):
@@ -1035,8 +1042,7 @@ class PSXLensProviderAdapter:
                 else None
             ),
         }
-        # Apply live overlay
-        live = self._psx_live_summary()
+        # Apply live overlay (fetched concurrently above)
         if live is not None:
             live_q = live.get("quotes", {}).get(normalized)
             if live_q is not None:
@@ -1051,17 +1057,23 @@ class PSXLensProviderAdapter:
 
     def _quote(self, symbol: str) -> tuple[dict, CacheResult, dict]:
         normalized = symbol.upper()
-        freshness = self.get_freshness()
-        payload, result = self._cached_payload(
-            f"quote:{normalized}",
-            "quote",
-            f"/v1/quotes/{quote(normalized, safe='')}",
-            timestamp=lambda value: _timestamp(value.get("timestamp")),
-        )
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_freshness = pool.submit(self.get_freshness)
+            f_quote = pool.submit(
+                self._cached_payload,
+                f"quote:{normalized}",
+                "quote",
+                f"/v1/quotes/{quote(normalized, safe='')}",
+                None,
+                lambda value: _timestamp(value.get("timestamp")),
+            )
+            f_live = pool.submit(self._psx_live_summary)
+            freshness = f_freshness.result()
+            payload, result = f_quote.result()
+            live = f_live.result()
         if payload.get("symbol", normalized).upper() != normalized or _number(payload.get("price")) is None:
             raise DataUnavailable(f"No valid PSX Lens quote is available for {normalized}.")
         # Overlay live PSX data onto the payload copy so history() gets today's bar
-        live = self._psx_live_summary()
         if live is not None:
             live_q = live.get("quotes", {}).get(normalized)
             if live_q is not None:
@@ -1239,26 +1251,32 @@ class PSXLensProviderAdapter:
             "15M": 14,
             "1H": 55,
             "4H": 160,
-            "1D": 650,
-            "1W": 1500,
-            "1M": 1500,
-            "3M": 1500,
-            "6M": 1500,
+            "1D": 280,
+            "1W": 780,
+            "1M": 1100,
+            "3M": 1300,
+            "6M": 1400,
             "1Y": 1500,
             "5Y": 1500,
         }
         limit = limit_by_range.get(requested, 260)
-        freshness = self.get_freshness()
-        payload, result = self._cached_payload(
-            f"history:{normalized}:{limit}",
-            "historical",
-            f"/v1/prices/{quote(normalized, safe='')}",
-            {"limit": limit},
-            timestamp=lambda value: _timestamp(
-                value.get("data", [{}])[-1].get("retrieved_at")
-                if isinstance(value.get("data"), list) and value.get("data") else None
-            ),
-        )
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_freshness = pool.submit(self.get_freshness)
+            f_prices = pool.submit(
+                self._cached_payload,
+                f"history:{normalized}:{limit}",
+                "historical",
+                f"/v1/prices/{quote(normalized, safe='')}",
+                {"limit": limit},
+                lambda value: _timestamp(
+                    value.get("data", [{}])[-1].get("retrieved_at")
+                    if isinstance(value.get("data"), list) and value.get("data") else None
+                ),
+            )
+            f_quote = pool.submit(self._quote, normalized)
+            freshness = f_freshness.result()
+            payload, result = f_prices.result()
+            quote_data, quote_result, quote_freshness = f_quote.result()
         data = payload.get("data")
         if not isinstance(data, list):
             raise ProviderUnavailable("PSX Lens price history response is missing its data list.")
@@ -1317,7 +1335,6 @@ class PSXLensProviderAdapter:
                     bar["high"] = round(max(adj_h, adj_o, bar["close"]), 2)
                     bar["low"] = round(min(adj_l, adj_o, bar["close"]), 2)
 
-        quote_data, quote_result, quote_freshness = self._quote(normalized)
         q_price = _number(quote_data.get("price"))
         q_open = _number(quote_data.get("open"))
         q_high = _number(quote_data.get("high"))
