@@ -1,0 +1,3465 @@
+{
+  "Banks": {
+    "stocks": [
+      "UBL",
+      "MEBL",
+      "MCB",
+      "HBL",
+      "NBP",
+      "SCBPL",
+      "ABL",
+      "BAFL",
+      "BAHL",
+      "AKBL",
+      "FABL",
+      "HMB",
+      "BOP",
+      "BML",
+      "BOK",
+      "BIPL",
+      "JSBL",
+      "SNBL",
+      "SBL"
+    ],
+    "kings": [
+      "UBL",
+      "MEBL",
+      "MCB",
+      "HBL",
+      "NBP",
+      "SCBPL",
+      "ABL"
+    ],
+    "others": [
+      "BAFL",
+      "BAHL",
+      "AKBL",
+      "FABL",
+      "HMB",
+      "BOP",
+      "BML",
+      "BOK",
+      "BIPL",
+      "JSBL",
+      "SNBL",
+      "SBL"
+    ],
+    "excluded": [
+      {
+        "symbol": "NIB",
+        "reason": "no trades in last 3 months (status=not_trading, last=2017-07-04)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SILK",
+        "reason": "no trades in last 3 months (status=not_trading, last=2025-03-18)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SMBL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2023-11-24)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SMBLCPSA",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SMBLCPSB",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "UBL",
+      "MEBL",
+      "MCB",
+      "HBL",
+      "NBP",
+      "SCBPL",
+      "ABL",
+      "BAFL",
+      "BAHL",
+      "AKBL",
+      "FABL",
+      "HMB",
+      "BOP",
+      "BML",
+      "BOK",
+      "BIPL",
+      "JSBL",
+      "SNBL",
+      "SBL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 77.9,
+    "size_basis": {
+      "ABL": {
+        "value": 195303792440.0,
+        "label": "Rs 195.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 13239024.63,
+        "traded_days_3m": 64
+      },
+      "AKBL": {
+        "value": 170915855480.0,
+        "label": "Rs 170.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 150997637.41,
+        "traded_days_3m": 60
+      },
+      "BAFL": {
+        "value": 189228270980.0,
+        "label": "Rs 189.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 163408022.09,
+        "traded_days_3m": 64
+      },
+      "BAHL": {
+        "value": 184974532480.0,
+        "label": "Rs 185.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 94234120.55,
+        "traded_days_3m": 64
+      },
+      "BIPL": {
+        "value": 27728669510.0,
+        "label": "Rs 27.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7247757.72,
+        "traded_days_3m": 60
+      },
+      "BML": {
+        "value": 61025738400.0,
+        "label": "Rs 61.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 26337593.84,
+        "traded_days_3m": 60
+      },
+      "BOK": {
+        "value": 29924132750.0,
+        "label": "Rs 29.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 552260.21,
+        "traded_days_3m": 64
+      },
+      "BOP": {
+        "value": 101156923340.0,
+        "label": "Rs 101.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 492693046.12,
+        "traded_days_3m": 60
+      },
+      "FABL": {
+        "value": 141145776920.0,
+        "label": "Rs 141.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 37112855.27,
+        "traded_days_3m": 60
+      },
+      "HBL": {
+        "value": 444001585650.0,
+        "label": "Rs 444.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 538147772.05,
+        "traded_days_3m": 64
+      },
+      "HMB": {
+        "value": 108974473920.0,
+        "label": "Rs 109.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 17855898.77,
+        "traded_days_3m": 60
+      },
+      "JSBL": {
+        "value": 23582619160.0,
+        "label": "Rs 23.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4070966.42,
+        "traded_days_3m": 60
+      },
+      "MCB": {
+        "value": 479925601230.0,
+        "label": "Rs 479.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 184227478.7,
+        "traded_days_3m": 64
+      },
+      "MEBL": {
+        "value": 992601936960.0,
+        "label": "Rs 992.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 709323237.54,
+        "traded_days_3m": 64
+      },
+      "NBP": {
+        "value": 378824940210.0,
+        "label": "Rs 378.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1376119753.7,
+        "traded_days_3m": 64
+      },
+      "SBL": {
+        "value": 12542488780.0,
+        "label": "Rs 12.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11045836.29,
+        "traded_days_3m": 60
+      },
+      "SCBPL": {
+        "value": 230475456300.0,
+        "label": "Rs 230.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2875021.71,
+        "traded_days_3m": 64
+      },
+      "SNBL": {
+        "value": 20968855830.0,
+        "label": "Rs 21.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5939304.07,
+        "traded_days_3m": 60
+      },
+      "UBL": {
+        "value": 1064280251270.0,
+        "label": "Rs 1.06T mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 859561980.39,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "E&P": {
+    "stocks": [
+      "OGDC",
+      "MARI",
+      "PPL",
+      "POL"
+    ],
+    "kings": [
+      "OGDC",
+      "MARI",
+      "PPL"
+    ],
+    "others": [
+      "POL"
+    ],
+    "excluded": [],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "OGDC",
+      "MARI",
+      "PPL",
+      "POL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 93.7,
+    "size_basis": {
+      "MARI": {
+        "value": 870883536600.0,
+        "label": "Rs 870.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 627787717.42,
+        "traded_days_3m": 64
+      },
+      "OGDC": {
+        "value": 1328040671350.0,
+        "label": "Rs 1.33T mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1380412608.6,
+        "traded_days_3m": 64
+      },
+      "POL": {
+        "value": 188488304710.0,
+        "label": "Rs 188.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 193522047.5,
+        "traded_days_3m": 64
+      },
+      "PPL": {
+        "value": 599211473420.0,
+        "label": "Rs 599.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1425520992.93,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Power": {
+    "stocks": [
+      "HUBC",
+      "KEL",
+      "KAPCO",
+      "NPL",
+      "NCPL",
+      "PKGP",
+      "EPQL",
+      "LPL",
+      "SPWL",
+      "NGLEL",
+      "KOHE",
+      "ALTN",
+      "SEL",
+      "TSPL",
+      "KOHP"
+    ],
+    "kings": [
+      "HUBC",
+      "KEL",
+      "KAPCO"
+    ],
+    "others": [
+      "NPL",
+      "NCPL",
+      "PKGP",
+      "EPQL",
+      "LPL",
+      "SPWL",
+      "NGLEL",
+      "KOHE",
+      "ALTN",
+      "SEL",
+      "TSPL",
+      "KOHP"
+    ],
+    "excluded": [
+      {
+        "symbol": "GEMMEL",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-12-01)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GENP",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SEPCO",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SGPL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2026-10-22)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "HUBC",
+      "KEL",
+      "KAPCO",
+      "NPL",
+      "NCPL",
+      "PKGP",
+      "EPQL",
+      "LPL",
+      "SPWL",
+      "NGLEL",
+      "KOHE",
+      "ALTN",
+      "SEL",
+      "TSPL",
+      "KOHP"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 86.1,
+    "size_basis": {
+      "ALTN": {
+        "value": 2518223400.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5945825.8,
+        "traded_days_3m": 60
+      },
+      "EPQL": {
+        "value": 8095000000.0,
+        "label": "Rs 8.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6316642.56,
+        "traded_days_3m": 60
+      },
+      "HUBC": {
+        "value": 273375289800.0,
+        "label": "Rs 273.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1009537578.41,
+        "traded_days_3m": 64
+      },
+      "KAPCO": {
+        "value": 24180556170.0,
+        "label": "Rs 24.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 38782576.44,
+        "traded_days_3m": 64
+      },
+      "KEL": {
+        "value": 164862709640.0,
+        "label": "Rs 164.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 357710010.48,
+        "traded_days_3m": 64
+      },
+      "KOHE": {
+        "value": 2541879210.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7204288.51,
+        "traded_days_3m": 60
+      },
+      "KOHP": {
+        "value": 296856000.0,
+        "label": "Rs 296.9M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1598092.04,
+        "traded_days_3m": 60
+      },
+      "LPL": {
+        "value": 5037097180.0,
+        "label": "Rs 5.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 17902146.57,
+        "traded_days_3m": 64
+      },
+      "NCPL": {
+        "value": 18334285730.0,
+        "label": "Rs 18.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 526819861.28,
+        "traded_days_3m": 64
+      },
+      "NGLEL": {
+        "value": 3009286850.0,
+        "label": "Rs 3.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 118456546.65,
+        "traded_days_3m": 60
+      },
+      "NPL": {
+        "value": 18731281650.0,
+        "label": "Rs 18.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 373897154.92,
+        "traded_days_3m": 64
+      },
+      "PKGP": {
+        "value": 11884286020.0,
+        "label": "Rs 11.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 51162970.44,
+        "traded_days_3m": 64
+      },
+      "SEL": {
+        "value": 572569080.0,
+        "label": "Rs 572.6M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2053345.99,
+        "traded_days_3m": 64
+      },
+      "SPWL": {
+        "value": 3087909510.0,
+        "label": "Rs 3.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7188006.75,
+        "traded_days_3m": 60
+      },
+      "TSPL": {
+        "value": 303150000.0,
+        "label": "Rs 303.1M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 25396328.6,
+        "traded_days_3m": 60
+      }
+    }
+  },
+  "Autos": {
+    "stocks": [
+      "ATLH",
+      "INDU",
+      "MTL",
+      "SAZEW",
+      "GHNI",
+      "GAL",
+      "HCAR",
+      "AGTL",
+      "HINO",
+      "DFML"
+    ],
+    "kings": [
+      "ATLH",
+      "INDU",
+      "MTL",
+      "SAZEW"
+    ],
+    "others": [
+      "GHNI",
+      "GAL",
+      "HCAR",
+      "AGTL",
+      "HINO",
+      "DFML"
+    ],
+    "excluded": [
+      {
+        "symbol": "GAIL",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GHNL",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "PSMC",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-04-25)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "ATLH",
+      "INDU",
+      "MTL",
+      "SAZEW",
+      "GHNI",
+      "GAL",
+      "HCAR",
+      "AGTL",
+      "HINO",
+      "DFML"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 78.9,
+    "size_basis": {
+      "AGTL": {
+        "value": 22985703910.0,
+        "label": "Rs 23.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 12192966.0,
+        "traded_days_3m": 60
+      },
+      "ATLH": {
+        "value": 200177415860.0,
+        "label": "Rs 200.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 9889580.29,
+        "traded_days_3m": 64
+      },
+      "DFML": {
+        "value": 5060859740.0,
+        "label": "Rs 5.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 35061979.32,
+        "traded_days_3m": 60
+      },
+      "GAL": {
+        "value": 30466126180.0,
+        "label": "Rs 30.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 303099425.32,
+        "traded_days_3m": 64
+      },
+      "GHNI": {
+        "value": 51719040940.0,
+        "label": "Rs 51.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 260227809.57,
+        "traded_days_3m": 64
+      },
+      "HCAR": {
+        "value": 29142624000.0,
+        "label": "Rs 29.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 127900929.84,
+        "traded_days_3m": 64
+      },
+      "HINO": {
+        "value": 7469601320.0,
+        "label": "Rs 7.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3638979.7,
+        "traded_days_3m": 60
+      },
+      "INDU": {
+        "value": 142506516000.0,
+        "label": "Rs 142.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 47567543.8,
+        "traded_days_3m": 64
+      },
+      "MTL": {
+        "value": 118951407600.0,
+        "label": "Rs 119.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 66533291.2,
+        "traded_days_3m": 64
+      },
+      "SAZEW": {
+        "value": 86702477540.0,
+        "label": "Rs 86.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 504260233.76,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Chemical": {
+    "stocks": [
+      "LCI",
+      "LOTCHEM",
+      "PAKOXY",
+      "NICL",
+      "EPCL",
+      "GCIL",
+      "ICL",
+      "ARPL",
+      "SITC",
+      "BAPL",
+      "GGL",
+      "DOL",
+      "NRSL",
+      "BIFO",
+      "DYNO",
+      "EPCLPS",
+      "GCWL",
+      "SPL",
+      "BERG",
+      "WAHN",
+      "LPGL",
+      "DAAG",
+      "BUXL",
+      "SARC",
+      "PPVC"
+    ],
+    "kings": [
+      "LCI",
+      "LOTCHEM",
+      "PAKOXY",
+      "NICL",
+      "EPCL",
+      "GCIL",
+      "ICL"
+    ],
+    "others": [
+      "ARPL",
+      "SITC",
+      "BAPL",
+      "GGL",
+      "DOL",
+      "NRSL",
+      "BIFO",
+      "DYNO",
+      "EPCLPS",
+      "GCWL",
+      "SPL",
+      "BERG",
+      "WAHN",
+      "LPGL",
+      "DAAG",
+      "BUXL",
+      "SARC",
+      "PPVC"
+    ],
+    "excluded": [
+      {
+        "symbol": "DOLCPS",
+        "reason": "no trades in last 3 months (status=unknown, last=2018-07-12)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "EPCLR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2018-07-16)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GCWLPRS",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-11-25)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GCWLR",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-06-29)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ICI",
+        "reason": "no trades in last 3 months (status=not_trading, last=2023-01-12)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ICLR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2017-05-10)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "LINDE",
+        "reason": "no trades in last 3 months (status=not_trading, last=2018-03-16)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "PGCL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2020-02-06)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SHCI",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-09-26)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "LCI",
+      "LOTCHEM",
+      "PAKOXY",
+      "NICL",
+      "EPCL",
+      "GCIL",
+      "ICL",
+      "ARPL",
+      "SITC",
+      "BAPL",
+      "GGL",
+      "DOL",
+      "NRSL",
+      "BIFO",
+      "DYNO",
+      "EPCLPS",
+      "GCWL",
+      "SPL",
+      "BERG",
+      "WAHN",
+      "LPGL",
+      "DAAG",
+      "BUXL",
+      "SARC",
+      "PPVC"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 76.3,
+    "size_basis": {
+      "ARPL": {
+        "value": 13199048660.0,
+        "label": "Rs 13.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2550335.66,
+        "traded_days_3m": 60
+      },
+      "BAPL": {
+        "value": 8098008460.0,
+        "label": "Rs 8.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 44425455.37,
+        "traded_days_3m": 60
+      },
+      "BERG": {
+        "value": 2571785550.0,
+        "label": "Rs 2.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 10067409.0,
+        "traded_days_3m": 60
+      },
+      "BIFO": {
+        "value": 4981036860.0,
+        "label": "Rs 5.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7729465.85,
+        "traded_days_3m": 60
+      },
+      "BUXL": {
+        "value": 490752000.0,
+        "label": "Rs 490.8M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11602808.51,
+        "traded_days_3m": 60
+      },
+      "DAAG": {
+        "value": 595280000.0,
+        "label": "Rs 595.3M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6328032.33,
+        "traded_days_3m": 60
+      },
+      "DOL": {
+        "value": 5298190910.0,
+        "label": "Rs 5.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3757225.85,
+        "traded_days_3m": 60
+      },
+      "DYNO": {
+        "value": 4717911280.0,
+        "label": "Rs 4.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4651830.99,
+        "traded_days_3m": 60
+      },
+      "EPCL": {
+        "value": 30021737690.0,
+        "label": "Rs 30.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 65782288.16,
+        "traded_days_3m": 64
+      },
+      "EPCLPS": {
+        "value": 4245000000.0,
+        "label": "Rs 4.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1173416.24,
+        "traded_days_3m": 60
+      },
+      "GCIL": {
+        "value": 19338320460.0,
+        "label": "Rs 19.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 118641118.84,
+        "traded_days_3m": 60
+      },
+      "GCWL": {
+        "value": 2851641030.0,
+        "label": "Rs 2.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4316103.44,
+        "traded_days_3m": 60
+      },
+      "GGL": {
+        "value": 7471923350.0,
+        "label": "Rs 7.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 17277224.07,
+        "traded_days_3m": 60
+      },
+      "ICL": {
+        "value": 14336999860.0,
+        "label": "Rs 14.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 24195075.86,
+        "traded_days_3m": 60
+      },
+      "LCI": {
+        "value": 84148330460.0,
+        "label": "Rs 84.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 31714482.43,
+        "traded_days_3m": 64
+      },
+      "LOTCHEM": {
+        "value": 38173163510.0,
+        "label": "Rs 38.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 176602304.51,
+        "traded_days_3m": 63
+      },
+      "LPGL": {
+        "value": 755400000.0,
+        "label": "Rs 755.4M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8136094.25,
+        "traded_days_3m": 60
+      },
+      "NICL": {
+        "value": 30381434800.0,
+        "label": "Rs 30.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 105949221.21,
+        "traded_days_3m": 60
+      },
+      "NRSL": {
+        "value": 5094625660.0,
+        "label": "Rs 5.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 38830243.57,
+        "traded_days_3m": 60
+      },
+      "PAKOXY": {
+        "value": 30598028870.0,
+        "label": "Rs 30.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1146440.74,
+        "traded_days_3m": 60
+      },
+      "PPVC": {
+        "value": 287193600.0,
+        "label": "Rs 287.2M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1158153.81,
+        "traded_days_3m": 60
+      },
+      "SARC": {
+        "value": 432900000.0,
+        "label": "Rs 432.9M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3064773.75,
+        "traded_days_3m": 60
+      },
+      "SITC": {
+        "value": 10753490730.0,
+        "label": "Rs 10.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4481923.45,
+        "traded_days_3m": 60
+      },
+      "SPL": {
+        "value": 2645902000.0,
+        "label": "Rs 2.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3376765.85,
+        "traded_days_3m": 60
+      },
+      "WAHN": {
+        "value": 2106630000.0,
+        "label": "Rs 2.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7732465.76,
+        "traded_days_3m": 60
+      }
+    }
+  },
+  "Cement": {
+    "stocks": [
+      "LUCK",
+      "BWCL",
+      "FCCL",
+      "MLCF",
+      "KOHC",
+      "DGKC",
+      "PIOC",
+      "CHCC",
+      "THCCL",
+      "ACPL",
+      "FLYNG",
+      "POWER",
+      "GWLC",
+      "DNCC",
+      "DCL",
+      "FECTC",
+      "POWERPS",
+      "SMCPL"
+    ],
+    "kings": [
+      "LUCK",
+      "BWCL",
+      "FCCL",
+      "MLCF",
+      "KOHC"
+    ],
+    "others": [
+      "DGKC",
+      "PIOC",
+      "CHCC",
+      "THCCL",
+      "ACPL",
+      "FLYNG",
+      "POWER",
+      "GWLC",
+      "DNCC",
+      "DCL",
+      "FECTC",
+      "POWERPS",
+      "SMCPL"
+    ],
+    "excluded": [
+      {
+        "symbol": "DBCI",
+        "reason": "listing_status=non-compliant (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "FLYNGR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2022-03-17)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "JVDCR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2017-12-29)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "LPCL",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "PAKCEM",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "POWERPS",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.08M/d, 56d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ZELP",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "LUCK",
+      "BWCL",
+      "FCCL",
+      "MLCF",
+      "KOHC",
+      "DGKC",
+      "PIOC",
+      "CHCC",
+      "THCCL",
+      "ACPL",
+      "FLYNG",
+      "POWER",
+      "GWLC",
+      "DNCC",
+      "DCL",
+      "FECTC",
+      "POWERPS",
+      "SMCPL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 76.3,
+    "size_basis": {
+      "ACPL": {
+        "value": 36265600740.0,
+        "label": "Rs 36.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 12388097.83,
+        "traded_days_3m": 60
+      },
+      "BWCL": {
+        "value": 279350391360.0,
+        "label": "Rs 279.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 13786951.63,
+        "traded_days_3m": 64
+      },
+      "CHCC": {
+        "value": 56351389870.0,
+        "label": "Rs 56.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 94932271.93,
+        "traded_days_3m": 64
+      },
+      "DCL": {
+        "value": 6181127580.0,
+        "label": "Rs 6.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 57667108.2,
+        "traded_days_3m": 60
+      },
+      "DGKC": {
+        "value": 88732260720.0,
+        "label": "Rs 88.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 835601575.54,
+        "traded_days_3m": 64
+      },
+      "DNCC": {
+        "value": 13443660220.0,
+        "label": "Rs 13.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 82815198.71,
+        "traded_days_3m": 60
+      },
+      "FCCL": {
+        "value": 147759516530.0,
+        "label": "Rs 147.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 382638065.68,
+        "traded_days_3m": 64
+      },
+      "FECTC": {
+        "value": 4518914400.0,
+        "label": "Rs 4.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8156737.51,
+        "traded_days_3m": 60
+      },
+      "FLYNG": {
+        "value": 30953340000.0,
+        "label": "Rs 31.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3284755.8,
+        "traded_days_3m": 60
+      },
+      "GWLC": {
+        "value": 18640758320.0,
+        "label": "Rs 18.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 16262143.84,
+        "traded_days_3m": 60
+      },
+      "KOHC": {
+        "value": 90036877140.0,
+        "label": "Rs 90.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 87163685.52,
+        "traded_days_3m": 64
+      },
+      "LUCK": {
+        "value": 616838250000.0,
+        "label": "Rs 616.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 798129704.34,
+        "traded_days_3m": 64
+      },
+      "MLCF": {
+        "value": 112560602230.0,
+        "label": "Rs 112.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1009282687.36,
+        "traded_days_3m": 64
+      },
+      "PIOC": {
+        "value": 63999172430.0,
+        "label": "Rs 64.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 215612718.43,
+        "traded_days_3m": 64
+      },
+      "POWER": {
+        "value": 28172696820.0,
+        "label": "Rs 28.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 18992987.53,
+        "traded_days_3m": 60
+      },
+      "POWERPS": {
+        "value": 2025093580.0,
+        "label": "Rs 2.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 81279.36,
+        "traded_days_3m": 56
+      },
+      "SMCPL": {
+        "value": 1012500000.0,
+        "label": "Rs 1.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1755959.81,
+        "traded_days_3m": 64
+      },
+      "THCCL": {
+        "value": 38012549250.0,
+        "label": "Rs 38.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 293615860.53,
+        "traded_days_3m": 60
+      }
+    }
+  },
+  "OMC & Gas": {
+    "stocks": [
+      "PSO",
+      "APL",
+      "SNGP",
+      "WAFI",
+      "SPSL",
+      "SSGC",
+      "HTL",
+      "BPL",
+      "OBOY"
+    ],
+    "kings": [
+      "PSO",
+      "APL",
+      "SNGP"
+    ],
+    "others": [
+      "WAFI",
+      "SPSL",
+      "SSGC",
+      "HTL",
+      "BPL",
+      "OBOY"
+    ],
+    "excluded": [
+      {
+        "symbol": "HASCOL",
+        "reason": "listing_status=non-compliant (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HASCOLR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2021-10-29)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SHEL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2025-02-28)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "PSO",
+      "APL",
+      "SNGP",
+      "WAFI",
+      "SPSL",
+      "SSGC",
+      "HTL",
+      "BPL",
+      "OBOY"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 77.2,
+    "size_basis": {
+      "APL": {
+        "value": 70668288000.0,
+        "label": "Rs 70.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 39714349.88,
+        "traded_days_3m": 64
+      },
+      "BPL": {
+        "value": 2881907560.0,
+        "label": "Rs 2.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 29744963.88,
+        "traded_days_3m": 60
+      },
+      "HTL": {
+        "value": 5142225310.0,
+        "label": "Rs 5.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11816987.53,
+        "traded_days_3m": 60
+      },
+      "OBOY": {
+        "value": 658500000.0,
+        "label": "Rs 658.5M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 32798643.75,
+        "traded_days_3m": 60
+      },
+      "PSO": {
+        "value": 167517462910.0,
+        "label": "Rs 167.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1056482088.22,
+        "traded_days_3m": 64
+      },
+      "SNGP": {
+        "value": 57060473350.0,
+        "label": "Rs 57.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 282264879.99,
+        "traded_days_3m": 64
+      },
+      "SPSL": {
+        "value": 21738087160.0,
+        "label": "Rs 21.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 33642060.03,
+        "traded_days_3m": 60
+      },
+      "SSGC": {
+        "value": 21670541200.0,
+        "label": "Rs 21.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 263439410.62,
+        "traded_days_3m": 64
+      },
+      "WAFI": {
+        "value": 34984471250.0,
+        "label": "Rs 35.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 22462046.69,
+        "traded_days_3m": 60
+      }
+    }
+  },
+  "Technology": {
+    "stocks": [
+      "SYS",
+      "PTC",
+      "AIRLINK",
+      "TRG",
+      "SELECT",
+      "AVN",
+      "NETSOL",
+      "HUMNL",
+      "TPLT",
+      "ZAL",
+      "TPL",
+      "WTL",
+      "STL",
+      "QTECH",
+      "ITANZ",
+      "OCTOPUS",
+      "SYM",
+      "ZUMA",
+      "TELE",
+      "MDTL",
+      "PAKD"
+    ],
+    "kings": [
+      "SYS",
+      "PTC",
+      "AIRLINK",
+      "TRG"
+    ],
+    "others": [
+      "SELECT",
+      "AVN",
+      "NETSOL",
+      "HUMNL",
+      "TPLT",
+      "ZAL",
+      "TPL",
+      "WTL",
+      "STL",
+      "QTECH",
+      "ITANZ",
+      "OCTOPUS",
+      "SYM",
+      "ZUMA",
+      "TELE",
+      "MDTL",
+      "PAKD"
+    ],
+    "excluded": [
+      {
+        "symbol": "GEMNETS",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-11-26)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GEMSPNL",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HCL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2025-01-15)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "SYS",
+      "PTC",
+      "AIRLINK",
+      "TRG",
+      "SELECT",
+      "AVN",
+      "NETSOL",
+      "HUMNL",
+      "TPLT",
+      "ZAL",
+      "TPL",
+      "WTL",
+      "STL",
+      "QTECH",
+      "ITANZ",
+      "OCTOPUS",
+      "SYM",
+      "ZUMA",
+      "TELE",
+      "MDTL",
+      "PAKD"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 79.6,
+    "size_basis": {
+      "AIRLINK": {
+        "value": 43531000410.0,
+        "label": "Rs 43.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 210092066.47,
+        "traded_days_3m": 64
+      },
+      "AVN": {
+        "value": 10874880530.0,
+        "label": "Rs 10.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 15265583.31,
+        "traded_days_3m": 60
+      },
+      "HUMNL": {
+        "value": 9344160000.0,
+        "label": "Rs 9.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 18542482.66,
+        "traded_days_3m": 60
+      },
+      "ITANZ": {
+        "value": 4128593060.0,
+        "label": "Rs 4.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 72532421.6,
+        "traded_days_3m": 60
+      },
+      "MDTL": {
+        "value": 1300246840.0,
+        "label": "Rs 1.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 67500588.56,
+        "traded_days_3m": 60
+      },
+      "NETSOL": {
+        "value": 10215356510.0,
+        "label": "Rs 10.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 103190638.78,
+        "traded_days_3m": 64
+      },
+      "OCTOPUS": {
+        "value": 4034670490.0,
+        "label": "Rs 4.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 9103818.63,
+        "traded_days_3m": 60
+      },
+      "PAKD": {
+        "value": 1287791610.0,
+        "label": "Rs 1.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3770649.35,
+        "traded_days_3m": 64
+      },
+      "PTC": {
+        "value": 168056220000.0,
+        "label": "Rs 168.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 478891866.31,
+        "traded_days_3m": 64
+      },
+      "QTECH": {
+        "value": 4359722530.0,
+        "label": "Rs 4.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 37855540.55,
+        "traded_days_3m": 60
+      },
+      "SELECT": {
+        "value": 19120000000.0,
+        "label": "Rs 19.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 45174495.46,
+        "traded_days_3m": 60
+      },
+      "STL": {
+        "value": 4678756680.0,
+        "label": "Rs 4.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 17701910.51,
+        "traded_days_3m": 60
+      },
+      "SYM": {
+        "value": 2975110820.0,
+        "label": "Rs 3.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5004970.84,
+        "traded_days_3m": 60
+      },
+      "SYS": {
+        "value": 171745656670.0,
+        "label": "Rs 171.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 300977262.0,
+        "traded_days_3m": 64
+      },
+      "TELE": {
+        "value": 2512597500.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 22548129.77,
+        "traded_days_3m": 60
+      },
+      "TPL": {
+        "value": 6575524970.0,
+        "label": "Rs 6.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 201528259.94,
+        "traded_days_3m": 60
+      },
+      "TPLT": {
+        "value": 8423093920.0,
+        "label": "Rs 8.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 124265638.34,
+        "traded_days_3m": 60
+      },
+      "TRG": {
+        "value": 30623685840.0,
+        "label": "Rs 30.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 327180484.0,
+        "traded_days_3m": 64
+      },
+      "WTL": {
+        "value": 5978747020.0,
+        "label": "Rs 6.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 89928786.67,
+        "traded_days_3m": 60
+      },
+      "ZAL": {
+        "value": 7840875000.0,
+        "label": "Rs 7.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 34293909.85,
+        "traded_days_3m": 60
+      },
+      "ZUMA": {
+        "value": 2623305000.0,
+        "label": "Rs 2.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 105979608.96,
+        "traded_days_3m": 60
+      }
+    }
+  },
+  "Food / FMCG": {
+    "stocks": [
+      "NESTLE",
+      "COLG",
+      "UPFL",
+      "FCEPL",
+      "RMPL",
+      "ISIL",
+      "NATF",
+      "FFL",
+      "MUREB",
+      "SOYASUP",
+      "BBFL",
+      "TREET",
+      "UNITY",
+      "BFAGRO",
+      "GDL",
+      "PREMA",
+      "MFL",
+      "TOMCL",
+      "WAHDAT",
+      "BNL",
+      "MFFL",
+      "QUICE",
+      "CLOV",
+      "SHEZ",
+      "ZIL"
+    ],
+    "kings": [
+      "NESTLE",
+      "COLG",
+      "UPFL",
+      "FCEPL",
+      "RMPL"
+    ],
+    "others": [
+      "ISIL",
+      "NATF",
+      "FFL",
+      "MUREB",
+      "SOYASUP",
+      "BBFL",
+      "TREET",
+      "UNITY",
+      "BFAGRO",
+      "GDL",
+      "PREMA",
+      "MFL",
+      "TOMCL",
+      "WAHDAT",
+      "BNL",
+      "MFFL",
+      "QUICE",
+      "CLOV",
+      "SHEZ",
+      "ZIL"
+    ],
+    "excluded": [
+      {
+        "symbol": "ASC",
+        "reason": "listing_status=non-compliant (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "FFLNV",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GIL",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GLPL",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ISIL",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.35M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "MFFLR1",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-04-02)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "NMFL",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SCL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2026-07-24)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "TCLTC",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-10-16)",
+        "method": "market_cap"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "NESTLE",
+      "COLG",
+      "UPFL",
+      "FCEPL",
+      "ISIL",
+      "RMPL",
+      "NATF",
+      "FFL",
+      "MUREB",
+      "SOYASUP",
+      "BBFL",
+      "TREET",
+      "UNITY",
+      "BFAGRO",
+      "GDL",
+      "PREMA",
+      "MFL",
+      "TOMCL",
+      "WAHDAT",
+      "BNL",
+      "MFFL",
+      "QUICE",
+      "CLOV",
+      "SHEZ",
+      "ZIL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 80.5,
+    "size_basis": {
+      "BBFL": {
+        "value": 10566319540.0,
+        "label": "Rs 10.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 14352582.5,
+        "traded_days_3m": 60
+      },
+      "BFAGRO": {
+        "value": 8648731710.0,
+        "label": "Rs 8.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6264355.15,
+        "traded_days_3m": 60
+      },
+      "BNL": {
+        "value": 3781178280.0,
+        "label": "Rs 3.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6857548.09,
+        "traded_days_3m": 60
+      },
+      "CLOV": {
+        "value": 2771148340.0,
+        "label": "Rs 2.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 13991216.18,
+        "traded_days_3m": 60
+      },
+      "COLG": {
+        "value": 296673813400.0,
+        "label": "Rs 296.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 10480731.52,
+        "traded_days_3m": 64
+      },
+      "FCEPL": {
+        "value": 120516568950.0,
+        "label": "Rs 120.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 130344113.45,
+        "traded_days_3m": 64
+      },
+      "FFL": {
+        "value": 37270254830.0,
+        "label": "Rs 37.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 34390246.2,
+        "traded_days_3m": 60
+      },
+      "GDL": {
+        "value": 7317860000.0,
+        "label": "Rs 7.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 9913050.51,
+        "traded_days_3m": 60
+      },
+      "ISIL": {
+        "value": 114720532150.0,
+        "label": "Rs 114.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 351607.17,
+        "traded_days_3m": 64
+      },
+      "MFFL": {
+        "value": 3294000000.0,
+        "label": "Rs 3.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1124632.58,
+        "traded_days_3m": 60
+      },
+      "MFL": {
+        "value": 6045370470.0,
+        "label": "Rs 6.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 31916173.92,
+        "traded_days_3m": 60
+      },
+      "MUREB": {
+        "value": 24952595160.0,
+        "label": "Rs 25.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8572146.74,
+        "traded_days_3m": 64
+      },
+      "NATF": {
+        "value": 77792890080.0,
+        "label": "Rs 77.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 51987800.86,
+        "traded_days_3m": 64
+      },
+      "NESTLE": {
+        "value": 318859274050.0,
+        "label": "Rs 318.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3382922.11,
+        "traded_days_3m": 64
+      },
+      "PREMA": {
+        "value": 6832482190.0,
+        "label": "Rs 6.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 45330563.32,
+        "traded_days_3m": 60
+      },
+      "QUICE": {
+        "value": 3231517190.0,
+        "label": "Rs 3.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 12400905.77,
+        "traded_days_3m": 60
+      },
+      "RMPL": {
+        "value": 78490927200.0,
+        "label": "Rs 78.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1575428.37,
+        "traded_days_3m": 64
+      },
+      "SHEZ": {
+        "value": 2525247470.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1330224.67,
+        "traded_days_3m": 60
+      },
+      "SOYASUP": {
+        "value": 10824304440.0,
+        "label": "Rs 10.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7145783.77,
+        "traded_days_3m": 60
+      },
+      "TOMCL": {
+        "value": 5646748010.0,
+        "label": "Rs 5.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 35633985.92,
+        "traded_days_3m": 60
+      },
+      "TREET": {
+        "value": 10362834780.0,
+        "label": "Rs 10.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 196229237.92,
+        "traded_days_3m": 60
+      },
+      "UNITY": {
+        "value": 9779269500.0,
+        "label": "Rs 9.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 54945558.37,
+        "traded_days_3m": 60
+      },
+      "UPFL": {
+        "value": 167636099060.0,
+        "label": "Rs 167.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1684430.65,
+        "traded_days_3m": 64
+      },
+      "WAHDAT": {
+        "value": 4535543580.0,
+        "label": "Rs 4.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 25279586.21,
+        "traded_days_3m": 60
+      },
+      "ZIL": {
+        "value": 1715613750.0,
+        "label": "Rs 1.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 516688.75,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Fertilizer": {
+    "stocks": [
+      "FFC",
+      "FATIMA",
+      "EFERT",
+      "AHCL",
+      "AGL"
+    ],
+    "kings": [
+      "FFC",
+      "FATIMA",
+      "EFERT"
+    ],
+    "others": [
+      "AHCL",
+      "AGL"
+    ],
+    "excluded": [
+      {
+        "symbol": "AGLNCPS",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-11-25)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ENGRO",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "FFBL",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "FFC",
+      "FATIMA",
+      "EFERT",
+      "AHCL",
+      "AGL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 94.4,
+    "size_basis": {
+      "AGL": {
+        "value": 26353715010.0,
+        "label": "Rs 26.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1839675.65,
+        "traded_days_3m": 60
+      },
+      "AHCL": {
+        "value": 59459241330.0,
+        "label": "Rs 59.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 33106652.03,
+        "traded_days_3m": 60
+      },
+      "EFERT": {
+        "value": 292256974210.0,
+        "label": "Rs 292.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 303292134.27,
+        "traded_days_3m": 64
+      },
+      "FATIMA": {
+        "value": 311661000000.0,
+        "label": "Rs 311.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 183080381.57,
+        "traded_days_3m": 64
+      },
+      "FFC": {
+        "value": 831769835670.0,
+        "label": "Rs 831.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1033483835.55,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Refinery": {
+    "stocks": [
+      "ATRL",
+      "CNERGY",
+      "PRL",
+      "NRL"
+    ],
+    "kings": [
+      "ATRL",
+      "CNERGY",
+      "PRL"
+    ],
+    "others": [
+      "NRL"
+    ],
+    "excluded": [
+      {
+        "symbol": "BYCO",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "ATRL",
+      "CNERGY",
+      "PRL",
+      "NRL"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 85.1,
+    "size_basis": {
+      "ATRL": {
+        "value": 97301188240.0,
+        "label": "Rs 97.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 747480811.55,
+        "traded_days_3m": 64
+      },
+      "CNERGY": {
+        "value": 62680236790.0,
+        "label": "Rs 62.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 547409454.39,
+        "traded_days_3m": 64
+      },
+      "NRL": {
+        "value": 36771023280.0,
+        "label": "Rs 36.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 732968554.89,
+        "traded_days_3m": 60
+      },
+      "PRL": {
+        "value": 49795200000.0,
+        "label": "Rs 49.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 985896376.69,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Pharma": {
+    "stocks": [
+      "GLAXO",
+      "ABOT",
+      "HALEON",
+      "HINOON",
+      "SEARL",
+      "AGP",
+      "HPL",
+      "FEROZ",
+      "CPHL",
+      "BFBIO",
+      "MACTER",
+      "OTSU",
+      "LIVEN",
+      "IBLHL",
+      "CWHC"
+    ],
+    "kings": [
+      "GLAXO",
+      "ABOT",
+      "HALEON",
+      "HINOON",
+      "SEARL",
+      "AGP"
+    ],
+    "others": [
+      "HPL",
+      "FEROZ",
+      "CPHL",
+      "BFBIO",
+      "MACTER",
+      "OTSU",
+      "LIVEN",
+      "IBLHL",
+      "CWHC"
+    ],
+    "excluded": [
+      {
+        "symbol": "GSKCH",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "LIVENR",
+        "reason": "no trades in last 3 months (status=unknown, last=2025-12-15)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SAPL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2023-10-27)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "WYETH",
+        "reason": "no trades in last 3 months (status=not_trading, last=2022-04-01)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "GLAXO",
+      "ABOT",
+      "HALEON",
+      "HINOON",
+      "SEARL",
+      "AGP",
+      "HPL",
+      "FEROZ",
+      "CPHL",
+      "BFBIO",
+      "MACTER",
+      "OTSU",
+      "LIVEN",
+      "IBLHL",
+      "CWHC"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 79.7,
+    "size_basis": {
+      "ABOT": {
+        "value": 99030071490.0,
+        "label": "Rs 99.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 26399603.65,
+        "traded_days_3m": 64
+      },
+      "AGP": {
+        "value": 43523200000.0,
+        "label": "Rs 43.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 97670811.94,
+        "traded_days_3m": 64
+      },
+      "BFBIO": {
+        "value": 11760700090.0,
+        "label": "Rs 11.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 13538681.98,
+        "traded_days_3m": 60
+      },
+      "CPHL": {
+        "value": 14648932140.0,
+        "label": "Rs 14.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 118041426.98,
+        "traded_days_3m": 64
+      },
+      "CWHC": {
+        "value": 1424517350.0,
+        "label": "Rs 1.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 68683615.36,
+        "traded_days_3m": 60
+      },
+      "FEROZ": {
+        "value": 15214167850.0,
+        "label": "Rs 15.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2995477.14,
+        "traded_days_3m": 60
+      },
+      "GLAXO": {
+        "value": 105753429010.0,
+        "label": "Rs 105.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 92184638.05,
+        "traded_days_3m": 64
+      },
+      "HALEON": {
+        "value": 78603272670.0,
+        "label": "Rs 78.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 40752488.59,
+        "traded_days_3m": 64
+      },
+      "HINOON": {
+        "value": 52042383380.0,
+        "label": "Rs 52.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 25003372.57,
+        "traded_days_3m": 64
+      },
+      "HPL": {
+        "value": 38569395240.0,
+        "label": "Rs 38.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1089446.92,
+        "traded_days_3m": 60
+      },
+      "IBLHL": {
+        "value": 4222823590.0,
+        "label": "Rs 4.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8164990.88,
+        "traded_days_3m": 60
+      },
+      "LIVEN": {
+        "value": 5377330260.0,
+        "label": "Rs 5.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 37820395.91,
+        "traded_days_3m": 60
+      },
+      "MACTER": {
+        "value": 11340517510.0,
+        "label": "Rs 11.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2338965.23,
+        "traded_days_3m": 60
+      },
+      "OTSU": {
+        "value": 5896693000.0,
+        "label": "Rs 5.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8857231.19,
+        "traded_days_3m": 60
+      },
+      "SEARL": {
+        "value": 47645705790.0,
+        "label": "Rs 47.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 367973718.73,
+        "traded_days_3m": 64
+      }
+    }
+  },
+  "Textile": {
+    "stocks": [
+      "ILP",
+      "KTML",
+      "NML",
+      "JKSM",
+      "GATM",
+      "FML",
+      "NCL",
+      "ZAHID",
+      "SAPT",
+      "SFL",
+      "FZCM",
+      "IDYM",
+      "GADT",
+      "TATM",
+      "SURC",
+      "CRTM",
+      "REWM",
+      "BTL",
+      "KML",
+      "ADMM",
+      "ANL",
+      "MEHT",
+      "PRET",
+      "DSIL",
+      "DINT",
+      "CTM",
+      "BHAT",
+      "FASM",
+      "KOSM",
+      "SUTM",
+      "SZTM",
+      "NAGC",
+      "AATM",
+      "KHYT",
+      "PRWM",
+      "TOWL",
+      "JUBS",
+      "NATM",
+      "ELSM",
+      "ASHT",
+      "KOHTM",
+      "REDCO",
+      "DFSM",
+      "SAIF",
+      "RUBY",
+      "SHCM",
+      "CHBL",
+      "AMTEX",
+      "STJT",
+      "CCM",
+      "YOUW",
+      "ZTL",
+      "CFL",
+      "KOIL",
+      "ARCTM",
+      "SHDT",
+      "GFIL",
+      "ASTM",
+      "JATM",
+      "SSML",
+      "SNAI",
+      "AHTM",
+      "JDMT",
+      "IDRT",
+      "ICCI",
+      "IDEAL",
+      "HAFL",
+      "SERT",
+      "DWTM",
+      "MQTM",
+      "STML",
+      "ANTM",
+      "DMC",
+      "NCML",
+      "HAEL",
+      "SLYT",
+      "HIRAT",
+      "ELCM",
+      "QUET",
+      "ARUJ",
+      "PASM",
+      "KSTM",
+      "GUSM",
+      "ANLNV"
+    ],
+    "kings": [
+      "ILP",
+      "KTML",
+      "NML",
+      "JKSM",
+      "GATM",
+      "FML",
+      "NCL",
+      "ZAHID"
+    ],
+    "others": [
+      "SAPT",
+      "SFL",
+      "FZCM",
+      "IDYM",
+      "GADT",
+      "TATM",
+      "SURC",
+      "CRTM",
+      "REWM",
+      "BTL",
+      "KML",
+      "ADMM",
+      "ANL",
+      "MEHT",
+      "PRET",
+      "DSIL",
+      "DINT",
+      "CTM",
+      "BHAT",
+      "FASM",
+      "KOSM",
+      "SUTM",
+      "SZTM",
+      "NAGC",
+      "AATM",
+      "KHYT",
+      "PRWM",
+      "TOWL",
+      "JUBS",
+      "NATM",
+      "ELSM",
+      "ASHT",
+      "KOHTM",
+      "REDCO",
+      "DFSM",
+      "SAIF",
+      "RUBY",
+      "SHCM",
+      "CHBL",
+      "AMTEX",
+      "STJT",
+      "CCM",
+      "YOUW",
+      "ZTL",
+      "CFL",
+      "KOIL",
+      "ARCTM",
+      "SHDT",
+      "GFIL",
+      "ASTM",
+      "JATM",
+      "SSML",
+      "SNAI",
+      "AHTM",
+      "JDMT",
+      "IDRT",
+      "ICCI",
+      "IDEAL",
+      "HAFL",
+      "SERT",
+      "DWTM",
+      "MQTM",
+      "STML",
+      "ANTM",
+      "DMC",
+      "NCML",
+      "HAEL",
+      "SLYT",
+      "HIRAT",
+      "ELCM",
+      "QUET",
+      "ARUJ",
+      "PASM",
+      "KSTM",
+      "GUSM",
+      "ANLNV"
+    ],
+    "excluded": [
+      {
+        "symbol": "AAL",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ADTM",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AHTM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.17M/d, 61d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ALQT",
+        "reason": "no trades in last 3 months (status=not_trading, last=2017-11-02)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ANLNV",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.04M/d, 58d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ANLPS",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ANNT",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ANTM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.47M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "APOT",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AQTM",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AWTX",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AYZT",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AZMT",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "AZTM",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "BCML",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "BILF",
+        "reason": "no trades in last 3 months (status=not_trading, last=2025-10-23)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "BROT",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "BTL",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.43M/d, 57d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "CLCPS",
+        "reason": "no trades in last 3 months (status=unknown, last=2026-12-01)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "CLOUD",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-10-10)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "COTT",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "CWSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2025-12-29)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "DKTM",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "DMC",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.35M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "DMIL",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "DMTM",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "DMTX",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "DSML",
+        "reason": "listing_status=changed (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ELCM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.23M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ELSM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.20M/d, 59d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "FAEL",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "FSWL",
+        "reason": "listing_status=non-compliant (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "FTHM",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GLAT",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GLOT",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GOEM",
+        "reason": "listing_status=delisted (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GSPM",
+        "reason": "listing_status=non-compliant (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "GUSM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.37M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "GUTM",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HAFL",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.07M/d, 57d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "HAJT",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HATM",
+        "reason": "listing_status=suspended (last=N/A)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HKKT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "HMIM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-09-26)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ICCT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "IDSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2026-07-16)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ISHT",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-07-18)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "ISTM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-04-11)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "KACM",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "KAKL",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "KHSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2022-05-25)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "KHYT",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.22M/d, 60d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "LMSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-12-17)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "MDTM",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "MFTM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-09-26)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "MOHE",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "MTIL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2021-09-03)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "MUBT",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-09-26)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "MUKT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "NATM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.25M/d, 63d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "NCML",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.29M/d, 62d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "NINA",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "NPSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-08-16)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "OLSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2018-01-09)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "PCML",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "QUET",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.40M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "RAVT",
+        "reason": "no trades in last 3 months (status=not_trading, last=2021-08-03)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "REDCO",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.41M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "REWM",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.22M/d, 58d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SANE",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-10-04)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SAPT",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.14M/d, 61d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SCHT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SDIL",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SDOT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "SERF",
+        "reason": "no trades in last 3 months (status=not_trading, last=2021-11-19)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SFAT",
+        "reason": "no trades in last 3 months (status=not_trading, last=2024-09-26)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SFL",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.41M/d, 62d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SFLL",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-08-21)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SLYT",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.36M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SMTM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2022-08-02)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SRSM",
+        "reason": "no trades in last 3 months (status=not_trading, last=2019-06-28)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "STJT",
+        "reason": "excluded from stars: near-zero trading (12m avg Rs 0.17M/d, 64d/3m)",
+        "method": "market_cap"
+      },
+      {
+        "symbol": "SUCM",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "TAJT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "THAS",
+        "reason": "no trades in last 3 months (status=not_trading, last=2017-10-04)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "USMT",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      },
+      {
+        "symbol": "ZHCM",
+        "reason": "no trades in last 3 months (status=unknown, last=never)",
+        "method": "traded_value"
+      }
+    ],
+    "calculated_at": "2026-12-01",
+    "method": "market_cap",
+    "method_a_stocks": [
+      "ILP",
+      "KTML",
+      "NML",
+      "SAPT",
+      "JKSM",
+      "SFL",
+      "GATM",
+      "FML",
+      "NCL",
+      "ZAHID",
+      "FZCM",
+      "IDYM",
+      "GADT",
+      "TATM",
+      "SURC",
+      "CRTM",
+      "REWM",
+      "BTL",
+      "KML",
+      "ADMM",
+      "ANL",
+      "MEHT",
+      "PRET",
+      "DSIL",
+      "DINT",
+      "CTM",
+      "BHAT",
+      "FASM",
+      "KOSM",
+      "SUTM",
+      "SZTM",
+      "NAGC",
+      "AATM",
+      "KHYT",
+      "PRWM",
+      "TOWL",
+      "JUBS",
+      "NATM",
+      "ELSM",
+      "ASHT",
+      "KOHTM",
+      "REDCO",
+      "DFSM",
+      "SAIF",
+      "RUBY",
+      "SHCM",
+      "CHBL",
+      "AMTEX",
+      "STJT",
+      "CCM",
+      "YOUW",
+      "ZTL",
+      "CFL",
+      "KOIL",
+      "ARCTM",
+      "SHDT",
+      "GFIL",
+      "ASTM",
+      "JATM",
+      "SSML",
+      "SNAI",
+      "AHTM",
+      "JDMT",
+      "IDRT",
+      "ICCI",
+      "IDEAL",
+      "HAFL",
+      "SERT",
+      "DWTM",
+      "MQTM",
+      "STML",
+      "ANTM",
+      "DMC",
+      "NCML",
+      "HAEL",
+      "SLYT",
+      "HIRAT",
+      "ELCM",
+      "QUET",
+      "ARUJ",
+      "PASM",
+      "KSTM",
+      "GUSM",
+      "ANLNV"
+    ],
+    "method_b_stocks": [],
+    "kings_coverage_pct": 71.7,
+    "size_basis": {
+      "AATM": {
+        "value": 2354170520.0,
+        "label": "Rs 2.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 704005.69,
+        "traded_days_3m": 64
+      },
+      "ADMM": {
+        "value": 4615800000.0,
+        "label": "Rs 4.6B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5442602.58,
+        "traded_days_3m": 60
+      },
+      "AHTM": {
+        "value": 737362410.0,
+        "label": "Rs 737.4M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 167715.21,
+        "traded_days_3m": 61
+      },
+      "AMTEX": {
+        "value": 1146681190.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 10787482.03,
+        "traded_days_3m": 60
+      },
+      "ANL": {
+        "value": 4548289180.0,
+        "label": "Rs 4.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4780844.62,
+        "traded_days_3m": 60
+      },
+      "ANLNV": {
+        "value": 47724860.0,
+        "label": "Rs 47.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 36387.08,
+        "traded_days_3m": 58
+      },
+      "ANTM": {
+        "value": 453633600.0,
+        "label": "Rs 453.6M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 467290.03,
+        "traded_days_3m": 64
+      },
+      "ARCTM": {
+        "value": 944896660.0,
+        "label": "Rs 944.9M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11109771.84,
+        "traded_days_3m": 60
+      },
+      "ARUJ": {
+        "value": 164293450.0,
+        "label": "Rs 164.3M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6450933.36,
+        "traded_days_3m": 60
+      },
+      "ASHT": {
+        "value": 1973891830.0,
+        "label": "Rs 2.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 814036.3,
+        "traded_days_3m": 64
+      },
+      "ASTM": {
+        "value": 864330150.0,
+        "label": "Rs 864.3M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11041389.87,
+        "traded_days_3m": 60
+      },
+      "BHAT": {
+        "value": 3193012200.0,
+        "label": "Rs 3.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2607683.06,
+        "traded_days_3m": 60
+      },
+      "BTL": {
+        "value": 5125596480.0,
+        "label": "Rs 5.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 431649.19,
+        "traded_days_3m": 57
+      },
+      "CCM": {
+        "value": 1125981510.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 626515.97,
+        "traded_days_3m": 64
+      },
+      "CFL": {
+        "value": 1058748110.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1799981.9,
+        "traded_days_3m": 60
+      },
+      "CHBL": {
+        "value": 1164950000.0,
+        "label": "Rs 1.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6033749.18,
+        "traded_days_3m": 60
+      },
+      "CRTM": {
+        "value": 6392000000.0,
+        "label": "Rs 6.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1820431.77,
+        "traded_days_3m": 60
+      },
+      "CTM": {
+        "value": 3261965500.0,
+        "label": "Rs 3.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 13358367.7,
+        "traded_days_3m": 60
+      },
+      "DFSM": {
+        "value": 1287377060.0,
+        "label": "Rs 1.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 9177091.37,
+        "traded_days_3m": 60
+      },
+      "DINT": {
+        "value": 3293337900.0,
+        "label": "Rs 3.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 575523.59,
+        "traded_days_3m": 64
+      },
+      "DMC": {
+        "value": 452701440.0,
+        "label": "Rs 452.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 345368.72,
+        "traded_days_3m": 64
+      },
+      "DSIL": {
+        "value": 3385083770.0,
+        "label": "Rs 3.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 83832261.97,
+        "traded_days_3m": 60
+      },
+      "DWTM": {
+        "value": 491509380.0,
+        "label": "Rs 491.5M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 793899.81,
+        "traded_days_3m": 64
+      },
+      "ELCM": {
+        "value": 296231000.0,
+        "label": "Rs 296.2M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 229889.99,
+        "traded_days_3m": 64
+      },
+      "ELSM": {
+        "value": 2070097500.0,
+        "label": "Rs 2.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 204309.57,
+        "traded_days_3m": 59
+      },
+      "FASM": {
+        "value": 3187900000.0,
+        "label": "Rs 3.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 520857.3,
+        "traded_days_3m": 58
+      },
+      "FML": {
+        "value": 16479616410.0,
+        "label": "Rs 16.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3761733.48,
+        "traded_days_3m": 60
+      },
+      "FZCM": {
+        "value": 10054200000.0,
+        "label": "Rs 10.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2358185.88,
+        "traded_days_3m": 60
+      },
+      "GADT": {
+        "value": 8296756570.0,
+        "label": "Rs 8.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5148249.96,
+        "traded_days_3m": 60
+      },
+      "GATM": {
+        "value": 16939960990.0,
+        "label": "Rs 16.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 24502098.54,
+        "traded_days_3m": 64
+      },
+      "GFIL": {
+        "value": 924892900.0,
+        "label": "Rs 924.9M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1917027.39,
+        "traded_days_3m": 60
+      },
+      "GUSM": {
+        "value": 128401570.0,
+        "label": "Rs 128.4M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 369218.4,
+        "traded_days_3m": 64
+      },
+      "HAEL": {
+        "value": 353759390.0,
+        "label": "Rs 353.8M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 944915.84,
+        "traded_days_3m": 65
+      },
+      "HAFL": {
+        "value": 556272000.0,
+        "label": "Rs 556.3M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 66739.64,
+        "traded_days_3m": 57
+      },
+      "HIRAT": {
+        "value": 308217400.0,
+        "label": "Rs 308.2M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 6964825.03,
+        "traded_days_3m": 60
+      },
+      "ICCI": {
+        "value": 658524580.0,
+        "label": "Rs 658.5M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2817118.39,
+        "traded_days_3m": 60
+      },
+      "IDEAL": {
+        "value": 606608000.0,
+        "label": "Rs 606.6M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 577925.01,
+        "traded_days_3m": 63
+      },
+      "IDRT": {
+        "value": 673605500.0,
+        "label": "Rs 673.6M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1897130.2,
+        "traded_days_3m": 60
+      },
+      "IDYM": {
+        "value": 8752927190.0,
+        "label": "Rs 8.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 8780469.52,
+        "traded_days_3m": 60
+      },
+      "ILP": {
+        "value": 145048895750.0,
+        "label": "Rs 145.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 73523468.3,
+        "traded_days_3m": 64
+      },
+      "JATM": {
+        "value": 853731300.0,
+        "label": "Rs 853.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 20894796.58,
+        "traded_days_3m": 60
+      },
+      "JDMT": {
+        "value": 732316390.0,
+        "label": "Rs 732.3M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3412694.88,
+        "traded_days_3m": 60
+      },
+      "JKSM": {
+        "value": 31718425620.0,
+        "label": "Rs 31.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 657896.16,
+        "traded_days_3m": 61
+      },
+      "JUBS": {
+        "value": 2114202710.0,
+        "label": "Rs 2.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1277302.91,
+        "traded_days_3m": 64
+      },
+      "KHYT": {
+        "value": 2270936380.0,
+        "label": "Rs 2.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 223491.07,
+        "traded_days_3m": 60
+      },
+      "KML": {
+        "value": 4699086320.0,
+        "label": "Rs 4.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5008945.06,
+        "traded_days_3m": 60
+      },
+      "KOHTM": {
+        "value": 1895712000.0,
+        "label": "Rs 1.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7836946.05,
+        "traded_days_3m": 60
+      },
+      "KOIL": {
+        "value": 1055135840.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 5544739.23,
+        "traded_days_3m": 60
+      },
+      "KOSM": {
+        "value": 3073885710.0,
+        "label": "Rs 3.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 52688723.33,
+        "traded_days_3m": 60
+      },
+      "KSTM": {
+        "value": 157076000.0,
+        "label": "Rs 157.1M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 803892.9,
+        "traded_days_3m": 64
+      },
+      "KTML": {
+        "value": 60834747110.0,
+        "label": "Rs 60.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 34893607.15,
+        "traded_days_3m": 64
+      },
+      "MEHT": {
+        "value": 4332900000.0,
+        "label": "Rs 4.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 11152538.23,
+        "traded_days_3m": 60
+      },
+      "MQTM": {
+        "value": 479232000.0,
+        "label": "Rs 479.2M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 969521.41,
+        "traded_days_3m": 64
+      },
+      "NAGC": {
+        "value": 2486726000.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2239667.75,
+        "traded_days_3m": 60
+      },
+      "NATM": {
+        "value": 2076909340.0,
+        "label": "Rs 2.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 251865.17,
+        "traded_days_3m": 63
+      },
+      "NCL": {
+        "value": 11263983650.0,
+        "label": "Rs 11.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 43937290.65,
+        "traded_days_3m": 60
+      },
+      "NCML": {
+        "value": 388010000.0,
+        "label": "Rs 388.0M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 286050.7,
+        "traded_days_3m": 62
+      },
+      "NML": {
+        "value": 46773327780.0,
+        "label": "Rs 46.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 385506912.15,
+        "traded_days_3m": 64
+      },
+      "PASM": {
+        "value": 163806000.0,
+        "label": "Rs 163.8M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1189317.12,
+        "traded_days_3m": 60
+      },
+      "PRET": {
+        "value": 3962500850.0,
+        "label": "Rs 4.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 20428735.73,
+        "traded_days_3m": 60
+      },
+      "PRWM": {
+        "value": 2232568800.0,
+        "label": "Rs 2.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3703178.78,
+        "traded_days_3m": 60
+      },
+      "QUET": {
+        "value": 196170000.0,
+        "label": "Rs 196.2M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 395852.28,
+        "traded_days_3m": 64
+      },
+      "REDCO": {
+        "value": 1752351930.0,
+        "label": "Rs 1.8B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 413700.25,
+        "traded_days_3m": 64
+      },
+      "REWM": {
+        "value": 5439671100.0,
+        "label": "Rs 5.4B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 216198.54,
+        "traded_days_3m": 58
+      },
+      "RUBY": {
+        "value": 1254189890.0,
+        "label": "Rs 1.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1021748.66,
+        "traded_days_3m": 60
+      },
+      "SAIF": {
+        "value": 1269403970.0,
+        "label": "Rs 1.3B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 7984645.82,
+        "traded_days_3m": 60
+      },
+      "SAPT": {
+        "value": 34096351450.0,
+        "label": "Rs 34.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 143204.52,
+        "traded_days_3m": 61
+      },
+      "SERT": {
+        "value": 515655010.0,
+        "label": "Rs 515.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 2231127.21,
+        "traded_days_3m": 60
+      },
+      "SFL": {
+        "value": 24042021260.0,
+        "label": "Rs 24.0B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 411954.19,
+        "traded_days_3m": 62
+      },
+      "SHCM": {
+        "value": 1166497950.0,
+        "label": "Rs 1.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1323418.19,
+        "traded_days_3m": 60
+      },
+      "SHDT": {
+        "value": 940049000.0,
+        "label": "Rs 940.0M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3403828.12,
+        "traded_days_3m": 60
+      },
+      "SLYT": {
+        "value": 347753250.0,
+        "label": "Rs 347.8M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 362057.1,
+        "traded_days_3m": 64
+      },
+      "SNAI": {
+        "value": 748687500.0,
+        "label": "Rs 748.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 590312.75,
+        "traded_days_3m": 64
+      },
+      "SSML": {
+        "value": 796744210.0,
+        "label": "Rs 796.7M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 591526.57,
+        "traded_days_3m": 64
+      },
+      "STJT": {
+        "value": 1132345200.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 167211.0,
+        "traded_days_3m": 64
+      },
+      "STML": {
+        "value": 454809600.0,
+        "label": "Rs 454.8M mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3005820.89,
+        "traded_days_3m": 60
+      },
+      "SURC": {
+        "value": 6488737060.0,
+        "label": "Rs 6.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1320194.46,
+        "traded_days_3m": 60
+      },
+      "SUTM": {
+        "value": 2908557000.0,
+        "label": "Rs 2.9B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1593000.39,
+        "traded_days_3m": 60
+      },
+      "SZTM": {
+        "value": 2534862020.0,
+        "label": "Rs 2.5B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 21921978.74,
+        "traded_days_3m": 60
+      },
+      "TATM": {
+        "value": 7723759120.0,
+        "label": "Rs 7.7B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 9691929.27,
+        "traded_days_3m": 60
+      },
+      "TOWL": {
+        "value": 2210510000.0,
+        "label": "Rs 2.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 4786229.34,
+        "traded_days_3m": 60
+      },
+      "YOUW": {
+        "value": 1111673630.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 38159845.3,
+        "traded_days_3m": 60
+      },
+      "ZAHID": {
+        "value": 11182820780.0,
+        "label": "Rs 11.2B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 1757058.5,
+        "traded_days_3m": 60
+      },
+      "ZTL": {
+        "value": 1105374360.0,
+        "label": "Rs 1.1B mcap",
+        "method": "market_cap",
+        "avg_daily_value_12m": 3680259.55,
+        "traded_days_3m": 60
+      }
+    }
+  }
+}

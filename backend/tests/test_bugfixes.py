@@ -277,13 +277,16 @@ class BugfixRegressionTests(unittest.TestCase):
                 "MEBL": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 150.0]]},
                 "UBL": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 120.0]]},
                 "MCB": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 110.0]]},
+                "BAFL": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 100.0]]},
             },
         }
         computed = compute_sector_returns(eod_override=synthetic_eod)
         col_2025 = [c for c in computed["yearly"]["columns"] if c["id"] == "2025"][0]
         self.assertEqual(col_2025["kse100_return_pct"], 25.0)
         banks = [s for s in col_2025["sectors"] if s["sector"] == "Banks"][0]
-        self.assertEqual(banks["return_pct"], 20.0)  # median of [50, 20, 10]
+        self.assertEqual(banks["kings_return_pct"], 20.0)  # median of kings [50, 20, 10]
+        self.assertEqual(banks["all_return_pct"], 15.0)    # median of all [50, 20, 10, 0]
+        self.assertNotEqual(banks["kings_return_pct"], banks["all_return_pct"])
         refinery = [s for s in col_2025["sectors"] if s["sector"] == "Refinery"][0]
         self.assertIsNone(refinery["return_pct"])  # Missing stocks -> N/A
         # Quarterly grid has no closes before 2025-06-30 in synthetic_eod -> N/A
@@ -292,10 +295,14 @@ class BugfixRegressionTests(unittest.TestCase):
         resp = self.client.get("/api/sector-returns")
         self.assertEqual(resp.status_code, 200)
         payload = resp.json()
-        self.assertGreaterEqual(payload["stock_count"], 68)
+        self.assertGreaterEqual(payload["stock_count"], 67)
         self.assertEqual(payload["missing_stocks"], [])
         self.assertEqual(len(payload["quarterly"]["columns"]), 8)
         self.assertEqual(len(payload["sector_kings"]), 13)
+        banks_block = next(b for b in payload["sector_kings"] if b["sector"] == "Banks")
+        self.assertGreaterEqual(len(banks_block["kings"]), 3)
+        self.assertLessEqual(len(banks_block["kings"]), 8)
+        self.assertIn("all_median_returns", banks_block)
 
 
 if __name__ == "__main__":

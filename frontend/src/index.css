@@ -4834,6 +4834,34 @@ select option { background: #0d1a2a; }
   gap: 8px;
 }
 
+.sr-kings-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  width: fit-content;
+  margin-top: 8px;
+  padding: 3px;
+  border: 1px solid #1e293b;
+  border-radius: 9px;
+  background: #08111e;
+}
+
+.sr-kings-switch button {
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 12px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sr-kings-switch button.active {
+  background: #10b981;
+  color: #022c22;
+}
+
 .sr-tab-btn {
   padding: 8px 14px;
   border-radius: 8px;
@@ -5177,6 +5205,52 @@ select option { background: #0d1a2a; }
 .sr-king-row-median .sr-king-row-label {
   color: #cbd5e1;
   font-weight: 600;
+}
+
+.sr-star {
+  display: inline-block;
+  color: #fbbf24;
+  margin-right: 5px;
+  font-size: 15px;
+  line-height: 1;
+  text-shadow: 0 0 8px rgba(251, 191, 36, 0.45);
+}
+
+.sr-king-row .sr-king-row-label strong {
+  color: #f8fafc;
+}
+
+.sr-others-divider td {
+  height: 1px;
+  padding: 0;
+  background: #334155;
+}
+
+.sr-breakdown-divider {
+  height: 1px;
+  width: 100%;
+  background: #334155;
+  margin: 4px 0;
+}
+
+.sr-size-tag {
+  font-size: 10.5px;
+  color: #94a3b8;
+  font-weight: 500;
+  margin-left: 4px;
+}
+
+.sr-other-row {
+  opacity: 0.58;
+}
+
+.sr-excluded-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 2px 2px;
+  color: #64748b;
+  font-size: 11px;
 }
 
 .sr-king-cell {

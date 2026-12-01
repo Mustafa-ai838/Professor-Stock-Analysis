@@ -206,30 +206,52 @@ def _compute_grid(
         )
         tiles: list[dict[str, Any]] = []
         for cfg in SECTOR_RETURN_CONFIG:
-            stock_rows: list[dict[str, Any]] = []
-            valid_returns: list[float] = []
-            for sym in cfg["stocks"]:
+            all_stock_rows: list[dict[str, Any]] = []
+            kings_valid_returns: list[float] = []
+            all_valid_returns: list[float] = []
+            kings = tuple(cfg["kings"]) if cfg["kings"] else tuple(cfg["stocks"])
+            king_set = set(kings)
+            size_basis = cfg.get("size_basis") or {}
+            ordered_symbols = list(kings) + [s for s in cfg["others"] if s not in king_set]
+            if not ordered_symbols:
+                ordered_symbols = list(cfg["stocks"])
+            for sym in ordered_symbols:
                 ret = period_return_pct(
                     adjusted_stocks.get(sym, []),
                     period["start_exclusive"],
                     period["min_end_date"],
                     period["end_inclusive"],
                 )
-                stock_rows.append({"symbol": sym, "return_pct": ret})
+                basis = size_basis.get(sym, {})
+                all_stock_rows.append(
+                    {
+                        "symbol": sym,
+                        "return_pct": ret,
+                        "is_king": sym in king_set,
+                        "size_label": basis.get("label", "N/A"),
+                        "size_method": basis.get("method", cfg.get("method") or "market_cap"),
+                    }
+                )
                 if ret is not None:
-                    valid_returns.append(ret)
+                    all_valid_returns.append(ret)
+                    if sym in king_set:
+                        kings_valid_returns.append(ret)
 
-            median_ret = round(statistics.median(valid_returns), 1) if valid_returns else None
-            stock_rows.sort(key=lambda r: (r["return_pct"] is None, -(r["return_pct"] or 0.0), r["symbol"]))
+            kings_median = round(statistics.median(kings_valid_returns), 1) if kings_valid_returns else None
+            all_median = round(statistics.median(all_valid_returns), 1) if all_valid_returns else None
             tiles.append(
                 {
                     "sector": cfg["name"],
                     "color": cfg["color"],
                     "text_color": cfg["text_color"],
-                    "return_pct": median_ret,
-                    "valid_count": len(valid_returns),
-                    "total_count": len(cfg["stocks"]),
-                    "stocks": stock_rows,
+                    "return_pct": kings_median,
+                    "kings_return_pct": kings_median,
+                    "all_return_pct": all_median,
+                    "valid_count": len(kings_valid_returns),
+                    "total_kings": len(kings),
+                    "all_valid_count": len(all_valid_returns),
+                    "total_count": len(ordered_symbols),
+                    "stocks": all_stock_rows,
                 }
             )
 
@@ -253,12 +275,16 @@ def _compute_sector_kings(
 ) -> list[dict[str, Any]]:
     kings: list[dict[str, Any]] = []
     for cfg in SECTOR_RETURN_CONFIG:
+        king_symbols = cfg["kings"] or cfg["stocks"]
+        other_symbols = cfg["others"]
         stock_rows: list[dict[str, Any]] = []
         median_by_period: list[float | None] = []
+        all_median_by_period: list[float | None] = []
 
         for period in yearly_periods:
             vals = []
-            for sym in cfg["stocks"]:
+            all_vals = []
+            for sym in king_symbols:
                 ret = period_return_pct(
                     adjusted_stocks.get(sym, []),
                     period["start_exclusive"],
@@ -267,9 +293,20 @@ def _compute_sector_kings(
                 )
                 if ret is not None:
                     vals.append(ret)
+                    all_vals.append(ret)
+            for sym in other_symbols:
+                ret = period_return_pct(
+                    adjusted_stocks.get(sym, []),
+                    period["start_exclusive"],
+                    period["min_end_date"],
+                    period["end_inclusive"],
+                )
+                if ret is not None:
+                    all_vals.append(ret)
             median_by_period.append(round(statistics.median(vals), 1) if vals else None)
+            all_median_by_period.append(round(statistics.median(all_vals), 1) if all_vals else None)
 
-        for sym in cfg["stocks"]:
+        for sym in king_symbols:
             returns = [
                 period_return_pct(
                     adjusted_stocks.get(sym, []),
@@ -279,7 +316,18 @@ def _compute_sector_kings(
                 )
                 for period in yearly_periods
             ]
-            stock_rows.append({"symbol": sym, "returns": returns})
+            stock_rows.append({"symbol": sym, "returns": returns, "is_king": True})
+        for sym in other_symbols:
+            returns = [
+                period_return_pct(
+                    adjusted_stocks.get(sym, []),
+                    period["start_exclusive"],
+                    period["min_end_date"],
+                    period["end_inclusive"],
+                )
+                for period in yearly_periods
+            ]
+            stock_rows.append({"symbol": sym, "returns": returns, "is_king": False})
 
         kings.append(
             {
@@ -289,7 +337,14 @@ def _compute_sector_kings(
                 "site_sectors": list(cfg["site_sectors"]),
                 "periods": [p["label"] for p in yearly_periods],
                 "median_returns": median_by_period,
+                "all_median_returns": all_median_by_period,
                 "stocks": stock_rows,
+                "kings": list(king_symbols),
+                "others": list(other_symbols),
+                "excluded": list(cfg["excluded"]),
+                "calculated_at": cfg["calculated_at"],
+                "method": cfg["method"],
+                "size_basis": cfg["size_basis"],
             }
         )
     return kings
@@ -366,8 +421,19 @@ def compute_sector_returns(
 
     all_splits.sort(key=lambda x: (x["date"], x["symbol"]))
 
+    methods = {cfg.get("method") for cfg in SECTOR_RETURN_CONFIG if cfg.get("method")}
+    if methods == {"market_cap"}:
+        method_summary = "market cap"
+    elif methods == {"traded_value"}:
+        method_summary = "12-month avg daily traded value"
+    else:
+        method_summary = "market cap / traded value"
+    calc_dates = [cfg["calculated_at"] for cfg in SECTOR_RETURN_CONFIG if cfg.get("calculated_at")]
+
     return {
         "as_of": last_real_date,
+        "calculated_at": max(calc_dates) if calc_dates else last_real_date,
+        "method_summary": method_summary,
         "first_date": eod.get("first_date"),
         "stock_count": len(adjusted_stocks),
         "total_configured": sum(len(c["stocks"]) for c in SECTOR_RETURN_CONFIG),
@@ -383,6 +449,8 @@ def compute_sector_returns(
                 "color": cfg["color"],
                 "text_color": cfg["text_color"],
                 "stocks": list(cfg["stocks"]),
+                "kings": list(cfg["kings"]),
+                "others": list(cfg["others"]),
                 "site_sectors": list(cfg["site_sectors"]),
             }
             for cfg in SECTOR_RETURN_CONFIG

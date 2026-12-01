@@ -174,6 +174,10 @@ def _upsert_sqlite_bars(
             )
             db.add(stock)
             db.flush()
+        else:
+            stock.price = last_close
+            stock.change_pct = chg_pct
+            stock.volume = bars[-1][5]
         existing_rows = {
             row.timestamp.strftime("%Y-%m-%d"): row
             for row in db.scalars(

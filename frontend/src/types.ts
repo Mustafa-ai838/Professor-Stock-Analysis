@@ -187,6 +187,9 @@ export interface ScreenerResponse {
 export interface SectorReturnStockBreakdown {
   symbol: string;
   return_pct: number | null;
+  is_king?: boolean;
+  size_label?: string;
+  size_method?: string;
 }
 
 export interface SectorReturnTile {
@@ -194,7 +197,11 @@ export interface SectorReturnTile {
   color: string;
   text_color: string;
   return_pct: number | null;
+  kings_return_pct: number | null;
+  all_return_pct: number | null;
   valid_count: number;
+  total_kings?: number;
+  all_valid_count?: number;
   total_count: number;
   stocks: SectorReturnStockBreakdown[];
 }
@@ -218,7 +225,14 @@ export interface SectorKingBlock {
   site_sectors: string[];
   periods: string[];
   median_returns: Array<number | null>;
+  all_median_returns: Array<number | null>;
   stocks: Array<{ symbol: string; returns: Array<number | null> }>;
+  kings: string[];
+  others: string[];
+  excluded: Array<{ symbol: string; reason: string; method: string }>;
+  calculated_at: string | null;
+  method: string | null;
+  size_basis: Record<string, { value: number; label: string; method: string }>;
 }
 
 export interface SectorSplitEvent {
@@ -232,6 +246,8 @@ export interface SectorSplitEvent {
 
 export interface SectorReturnsResponse {
   as_of: string;
+  calculated_at?: string | null;
+  method_summary?: string;
   first_date: string | null;
   stock_count: number;
   total_configured: number;
@@ -253,6 +269,8 @@ export interface SectorReturnsResponse {
     color: string;
     text_color: string;
     stocks: string[];
+    kings?: string[];
+    others?: string[];
     site_sectors: string[];
   }>;
   yearly: SectorReturnGrid;
