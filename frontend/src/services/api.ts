@@ -38,7 +38,7 @@ function readSwrCache<T>(path: string): T | null {
 
 function writeSwrCache(path: string, value: unknown): void {
   if (
-    !path.startsWith("/stocks/") &&
+    !path.startsWith("/stocks") &&
     !path.startsWith("/market/overview") &&
     !path.startsWith("/sectors") &&
     !path.startsWith("/news")
@@ -241,6 +241,10 @@ export const api = {
   getCachedIndicators: (symbol: string): Record<string, unknown> | null => {
     if (!symbol) return null;
     return readSwrCache<Record<string, unknown>>(`/stocks/${encodeURIComponent(symbol.toUpperCase())}/indicators`);
+  },
+  getCachedStockCatalog: (): Stock[] | null => {
+    const res = readSwrCache<{ items: Stock[] }>("/stocks?limit=1000");
+    return res?.items ?? null;
   },
   prefetchStock: (symbol: string, range = "1W"): void => {
     const sym = symbol.trim().toUpperCase();

@@ -5046,4 +5046,177 @@ select option { background: #0d1a2a; }
   animation: psa-shimmer 1.1s ease-in-out infinite;
 }
 
+/* Global TradingView-Style Top Chart Search Bar */
+.global-chart-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 190px;
+  min-width: 140px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  height: 28px;
+  padding: 0 24px 0 28px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.global-chart-search.is-light {
+  background: #f0f3fa;
+  border: 1px solid #d8dce6;
+  color: #131722;
+}
+
+.global-chart-search.is-light:focus-within {
+  background: #ffffff;
+  border-color: #2962ff;
+}
+
+.global-chart-search.is-dark {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid #24354c;
+  color: #e2e8f0;
+}
+
+.global-chart-search.is-dark:focus-within {
+  border-color: #10b981;
+}
+
+.global-chart-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.global-chart-search input {
+  width: 100%;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  min-height: 0 !important;
+  height: 24px !important;
+  padding: 0 !important;
+  font-size: 12px !important;
+  color: inherit !important;
+}
+
+.global-chart-search input::placeholder {
+  color: inherit;
+  opacity: 0.6;
+}
+
+.global-chart-search-clear {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.global-chart-search-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 310px;
+  max-width: calc(100vw - 24px);
+  max-height: 360px;
+  overflow-y: auto;
+  border-radius: 10px;
+  z-index: 160;
+  padding: 4px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24);
+}
+
+.global-chart-search.is-light .global-chart-search-dropdown {
+  background: #ffffff;
+  border: 1px solid #d1d4dc;
+  color: #131722;
+}
+
+.global-chart-search.is-dark .global-chart-search-dropdown {
+  background: #0d1624;
+  border: 1px solid #24354c;
+  color: #e2e8f0;
+}
+
+.global-chart-search-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+}
+
+.global-chart-search.is-light .global-chart-search-item:hover {
+  background: #f0f3fa;
+}
+
+.global-chart-search.is-dark .global-chart-search-item:hover {
+  background: #162235;
+}
+
+.gcs-left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gcs-left b {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.gcs-left small {
+  font-size: 10.5px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.gcs-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+}
+
+.gcs-price {
+  font-weight: 600;
+}
+
+.global-chart-search-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  opacity: 0.7;
+  text-align: center;
+}
+
+@media (max-width: 768px) {
+  .global-chart-search {
+    width: 145px;
+    min-width: 120px;
+  }
+}
+
 

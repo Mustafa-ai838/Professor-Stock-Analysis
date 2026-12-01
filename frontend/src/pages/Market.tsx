@@ -252,6 +252,13 @@ export function Market() {
 
   const initialSettings = useMemo(() => loadCachedChartSettings(), []);
   const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol);
+
+  const paramSymbol = searchParams.get("symbol")?.toUpperCase();
+  useEffect(() => {
+    if (paramSymbol && paramSymbol !== selectedSymbol) {
+      setSelectedSymbol(paramSymbol);
+    }
+  }, [paramSymbol, selectedSymbol]);
   const [timeframe, setTimeframe] = useState<string>(initialSettings.timeframe);
   const [selectedDetail, setSelectedDetail] = useState<StockDetail | null>(null);
   const [_historyMeta, setHistoryMeta] = useState<Omit<HistoryResponse, "items"> | null>(null);

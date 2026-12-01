@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -41,6 +41,15 @@ export function Layout() {
   const [matches, setMatches] = useState<Stock[]>([]);
   const [account, setAccount] = useState(localStorage.getItem("psa_email"));
   const [searchOpen, setSearchOpen] = useState(false);
+
+  // Global TradingView-style top chart search bar (separate from Watchlist search)
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [globalMatches, setGlobalMatches] = useState<Stock[]>([]);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [catalogStocks, setCatalogStocks] = useState<Stock[]>(() => api.getCachedStockCatalog() ?? []);
+  const globalSearchRef = useRef<HTMLDivElement | null>(null);
+  const globalInputRef = useRef<HTMLInputElement | null>(null);
+
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -86,6 +95,154 @@ export function Layout() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [query]);
 
+  // Load full catalog once for 0ms instant global search while typing
+  useEffect(() => {
+    if (catalogStocks.length > 0) return;
+    let active = true;
+    api.stocks("", "", 1000).then((res) => {
+      if (active && res.items?.length) setCatalogStocks(res.items);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [catalogStocks.length]);
+
+  // Ctrl+K / Cmd+K shortcut + click outside handler for Global Chart Search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        globalInputRef.current?.focus();
+        globalInputRef.current?.select();
+        setGlobalSearchOpen(true);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (globalSearchRef.current && !globalSearchRef.current.contains(e.target as Node)) {
+        setGlobalSearchOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, []);
+
+  // Instant suggestions as user types in Global Search Bar
+  useEffect(() => {
+    const term = globalQuery.trim().toLowerCase();
+    if (!term) {
+      setGlobalMatches([]);
+      return;
+    }
+    if (catalogStocks.length > 0) {
+      const scored = catalogStocks
+        .filter((s) => s.symbol.toLowerCase().includes(term) || s.name.toLowerCase().includes(term))
+        .sort((a, b) => {
+          const sa = a.symbol.toLowerCase();
+          const sb = b.symbol.toLowerCase();
+          const ra = sa === term ? 0 : sa.startsWith(term) ? 1 : sa.includes(term) ? 2 : 3;
+          const rb = sb === term ? 0 : sb.startsWith(term) ? 1 : sb.includes(term) ? 2 : 3;
+          return ra !== rb ? ra - rb : sa.localeCompare(sb);
+        })
+        .slice(0, 10);
+      setGlobalMatches(scored);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api.stocks(globalQuery.trim(), "", 15).then((res) => {
+        if (active) setGlobalMatches((res.items ?? []).slice(0, 10));
+      }).catch(() => { if (active) setGlobalMatches([]); });
+    }, 100);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [globalQuery, catalogStocks]);
+
+  function openChartFromGlobalSearch(sym: string) {
+    const upper = sym.trim().toUpperCase();
+    if (!upper) return;
+    api.prefetchStock(upper);
+    setGlobalQuery("");
+    setGlobalMatches([]);
+    setGlobalSearchOpen(false);
+    navigate(`/chart?symbol=${encodeURIComponent(upper)}`);
+  }
+
+  function renderGlobalSearchBar(lightMode: boolean) {
+    return (
+      <div
+        ref={globalSearchRef}
+        className={`global-chart-search ${lightMode ? "is-light" : "is-dark"}`}
+      >
+        <Search size={13} className="global-chart-search-icon" />
+        <input
+          ref={globalInputRef}
+          type="text"
+          value={globalQuery}
+          onChange={(e) => {
+            setGlobalQuery(e.target.value);
+            setGlobalSearchOpen(true);
+          }}
+          onFocus={() => setGlobalSearchOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && globalMatches[0]) {
+              e.preventDefault();
+              openChartFromGlobalSearch(globalMatches[0].symbol);
+            } else if (e.key === "Escape") {
+              setGlobalSearchOpen(false);
+              globalInputRef.current?.blur();
+            }
+          }}
+          placeholder="Search (Ctrl+K)"
+          aria-label="Global stock chart search"
+        />
+        {globalQuery && (
+          <button
+            type="button"
+            className="global-chart-search-clear"
+            onClick={() => {
+              setGlobalQuery("");
+              setGlobalMatches([]);
+              globalInputRef.current?.focus();
+            }}
+            aria-label="Clear stock search"
+          >
+            ×
+          </button>
+        )}
+        {globalSearchOpen && globalQuery.trim().length > 0 && (
+          <div className="global-chart-search-dropdown" role="listbox" aria-label="Stock chart search results">
+            {globalMatches.length === 0 ? (
+              <div className="global-chart-search-empty">No matching PSX stock</div>
+            ) : (
+              globalMatches.map((stk) => (
+                <button
+                  key={stk.symbol}
+                  type="button"
+                  role="option"
+                  className="global-chart-search-item"
+                  onMouseEnter={() => api.prefetchStock(stk.symbol)}
+                  onClick={() => openChartFromGlobalSearch(stk.symbol)}
+                >
+                  <span className="gcs-left">
+                    <b>{stk.symbol}</b>
+                    <small>{stk.name}</small>
+                  </span>
+                  <span className="gcs-right">
+                    <span className="gcs-price">{stk.price > 0 ? formatNumber(stk.price) : "—"}</span>
+                    <span className={stk.change_pct >= 0 ? "positive" : "negative"}>
+                      {stk.change_pct > 0 ? "+" : ""}{stk.change_pct.toFixed(2)}%
+                    </span>
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function signOut() {
     localStorage.removeItem("psa_token");
     localStorage.removeItem("psa_email");
@@ -104,6 +261,8 @@ export function Layout() {
             </div>
             <span>Professor <b>Stock Analysis</b></span>
           </Link>
+
+          {renderGlobalSearchBar(true)}
 
           <nav className="chart-topbar-nav" aria-label="Chart navigation">
             <NavLink to="/" end className="chart-topbar-pill tv-light-nav-link">
@@ -181,6 +340,8 @@ export function Layout() {
           </div>
           <span>Professor <b>Stock Analysis</b></span>
         </Link>
+
+        {renderGlobalSearchBar(false)}
 
         {/* Top pill navigation menu */}
         <nav className="main-nav" aria-label="Main navigation">
