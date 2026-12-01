@@ -249,6 +249,54 @@ class BugfixRegressionTests(unittest.TestCase):
         self.assertEqual(res["missing_symbols"], ["NODATA"])
         self.assertEqual(res["total_catalog"], 3)
 
+    def test_sector_returns_split_adjustment_median_and_endpoint(self):
+        from app.services.sector_returns import adjust_splits, compute_sector_returns
+
+        # A 50% one-day drop (>= 38%) adjusts prior bars out cleanly; a 10% drop does not
+        adj, events = adjust_splits(
+            "TEST",
+            [["2024-12-30", 100.0], ["2025-01-02", 110.0], ["2025-06-02", 55.0], ["2025-12-30", 60.5]],
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["date"], "2025-06-02")
+        self.assertEqual(adj[0][1], 50.0)
+        self.assertAlmostEqual((adj[-1][1] / adj[0][1] - 1) * 100, 21.0, places=1)
+
+        _, small_drop_events = adjust_splits(
+            "TEST2",
+            [["2025-01-02", 100.0], ["2025-01-03", 70.0]],  # -30% < 38%
+        )
+        self.assertEqual(small_drop_events, [])
+
+        synthetic_eod = {
+            "first_date": "2024-12-30",
+            "last_date": "2025-12-30",
+            "missing_stocks": [],
+            "kse100": {"first_date": "2024-12-31", "daily_first": None, "bars": [["2024-12-31", 100000.0], ["2025-12-31", 125000.0]]},
+            "stocks": {
+                "MEBL": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 150.0]]},
+                "UBL": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 120.0]]},
+                "MCB": {"source": "test", "bars": [["2024-12-30", 100.0], ["2025-12-30", 110.0]]},
+            },
+        }
+        computed = compute_sector_returns(eod_override=synthetic_eod)
+        col_2025 = [c for c in computed["yearly"]["columns"] if c["id"] == "2025"][0]
+        self.assertEqual(col_2025["kse100_return_pct"], 25.0)
+        banks = [s for s in col_2025["sectors"] if s["sector"] == "Banks"][0]
+        self.assertEqual(banks["return_pct"], 20.0)  # median of [50, 20, 10]
+        refinery = [s for s in col_2025["sectors"] if s["sector"] == "Refinery"][0]
+        self.assertIsNone(refinery["return_pct"])  # Missing stocks -> N/A
+        # Quarterly grid has no closes before 2025-06-30 in synthetic_eod -> N/A
+        self.assertEqual(len(computed["quarterly"]["columns"]), 8)
+
+        resp = self.client.get("/api/sector-returns")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertGreaterEqual(payload["stock_count"], 68)
+        self.assertEqual(payload["missing_stocks"], [])
+        self.assertEqual(len(payload["quarterly"]["columns"]), 8)
+        self.assertEqual(len(payload["sector_kings"]), 13)
+
 
 if __name__ == "__main__":
     unittest.main()

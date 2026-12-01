@@ -183,3 +183,80 @@ export interface ScreenerResponse {
   dividend_note?: string | null;
   unsupported_filters?: string[];
 }
+
+export interface SectorReturnStockBreakdown {
+  symbol: string;
+  return_pct: number | null;
+}
+
+export interface SectorReturnTile {
+  sector: string;
+  color: string;
+  text_color: string;
+  return_pct: number | null;
+  valid_count: number;
+  total_count: number;
+  stocks: SectorReturnStockBreakdown[];
+}
+
+export interface SectorReturnColumn {
+  id: string;
+  label: string;
+  kse100_return_pct: number | null;
+  sectors: SectorReturnTile[];
+}
+
+export interface SectorReturnGrid {
+  periods: string[];
+  columns: SectorReturnColumn[];
+}
+
+export interface SectorKingBlock {
+  sector: string;
+  color: string;
+  text_color: string;
+  site_sectors: string[];
+  periods: string[];
+  median_returns: Array<number | null>;
+  stocks: Array<{ symbol: string; returns: Array<number | null> }>;
+}
+
+export interface SectorSplitEvent {
+  symbol: string;
+  date: string;
+  prev_close: number;
+  close: number;
+  drop_pct: number;
+  factor: number;
+}
+
+export interface SectorReturnsResponse {
+  as_of: string;
+  first_date: string | null;
+  stock_count: number;
+  total_configured: number;
+  missing_stocks: string[];
+  partial_stocks: Array<{
+    symbol: string;
+    sector: string;
+    first_date?: string;
+    last_date?: string;
+    source?: string;
+    status?: string;
+  }>;
+  kse100_first_date: string | null;
+  kse100_daily_first: string | null;
+  split_events: SectorSplitEvent[];
+  pre_adjusted_splits: Array<{ symbol: string; date: string; ratio: string; factor: number }>;
+  legend: Array<{
+    sector: string;
+    color: string;
+    text_color: string;
+    stocks: string[];
+    site_sectors: string[];
+  }>;
+  yearly: SectorReturnGrid;
+  half_yearly: SectorReturnGrid;
+  quarterly: SectorReturnGrid;
+  sector_kings: SectorKingBlock[];
+}

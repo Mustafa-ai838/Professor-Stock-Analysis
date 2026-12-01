@@ -5,6 +5,7 @@ import type {
   MarketOverview,
   ScreenerResponse,
   Sector,
+  SectorReturnsResponse,
   Stock,
   StockDetail,
 } from "../types";
@@ -168,6 +169,7 @@ export const api = {
     freshness_status?: string;
     cache_status?: string;
   }>(`/sectors?period=${period}`),
+  sectorReturns: () => request<SectorReturnsResponse>("/sector-returns"),
   screener: (filters: URLSearchParams) =>
     request<ScreenerResponse>(`/screener?${filters.toString()}`),
   watchlist: () => request<{

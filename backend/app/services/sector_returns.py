@@ -1,0 +1,424 @@
+"""Compute real PSX Sector Returns (Yearly, Half-Yearly, Quarterly, Sector Kings) from EOD closes."""
+
+from __future__ import annotations
+
+import json
+import statistics
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from app.services.sector_returns_config import SECTOR_RETURN_CONFIG
+
+DATA_FILE = Path(__file__).resolve().parents[1] / "data" / "sector_history_eod.json"
+SPLIT_DROP_THRESHOLD = -0.38
+
+_EOD_CACHE: tuple[float, dict[str, Any]] | None = None
+_RESULT_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def _load_eod_data() -> dict[str, Any]:
+    global _EOD_CACHE
+    mtime = DATA_FILE.stat().st_mtime
+    if _EOD_CACHE is not None and _EOD_CACHE[0] == mtime:
+        return _EOD_CACHE[1]
+    parsed = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    _EOD_CACHE = (mtime, parsed)
+    return parsed
+
+
+def adjust_splits(symbol: str, bars: list[list[Any]] | list[tuple[str, float]]) -> tuple[list[tuple[str, float]], list[dict[str, Any]]]:
+    """Adjust out any one-day drop >= 38% backwards as a split/bonus and record the event."""
+    clean_bars: dict[str, float] = {}
+    for item in bars:
+        dt = str(item[0])[:10]
+        cl = float(item[1])
+        if cl > 0:
+            clean_bars[dt] = cl
+
+    ordered = [[dt, clean_bars[dt]] for dt in sorted(clean_bars)]
+    events: list[dict[str, Any]] = []
+    for idx in range(1, len(ordered)):
+        prev_close = ordered[idx - 1][1]
+        cur_close = ordered[idx][1]
+        if prev_close <= 0:
+            continue
+        chg = (cur_close - prev_close) / prev_close
+        if chg <= SPLIT_DROP_THRESHOLD:
+            factor = cur_close / prev_close
+            events.append(
+                {
+                    "symbol": symbol,
+                    "date": ordered[idx][0],
+                    "prev_close": round(prev_close, 2),
+                    "close": round(cur_close, 2),
+                    "drop_pct": round(chg * 100, 1),
+                    "factor": round(prev_close / cur_close, 2),
+                }
+            )
+            for j in range(idx):
+                ordered[j][1] *= factor
+
+    return [(dt, round(cl, 4)) for dt, cl in ordered], events
+
+
+def _parse_date(dt_str: str) -> date:
+    return datetime.strptime(dt_str[:10], "%Y-%m-%d").date()
+
+
+def period_return_pct(
+    series: list[tuple[str, float]],
+    start_exclusive: str,
+    min_end_date: str,
+    end_inclusive: str,
+    max_start_lag_days: int = 45,
+) -> float | None:
+    """Calculate exact price return (%) from closing price <= start_exclusive to closing price <= end_inclusive."""
+    if not series:
+        return None
+
+    start_bar: tuple[str, float] | None = None
+    end_bar: tuple[str, float] | None = None
+    for dt, cl in series:
+        if dt <= start_exclusive:
+            start_bar = (dt, cl)
+        elif dt <= end_inclusive:
+            end_bar = (dt, cl)
+        else:
+            break
+
+    if start_bar is None or end_bar is None or start_bar[1] <= 0:
+        return None
+    if end_bar[0] < min_end_date:
+        return None
+    if (_parse_date(start_exclusive) - _parse_date(start_bar[0])).days > max_start_lag_days:
+        return None
+
+    return round(((end_bar[1] / start_bar[1]) - 1.0) * 100.0, 1)
+
+
+def _format_period_month_range(year: int, start_month: int, end_dt_str: str) -> str:
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    end_m = _parse_date(end_dt_str).month
+    if end_m <= start_month:
+        return f"{months[start_month - 1]} {year}*"
+    return f"{months[start_month - 1]}-{months[end_m - 1]} {year}*"
+
+
+def _build_yearly_periods(last_real_date: str) -> list[dict[str, str]]:
+    cur_year = _parse_date(last_real_date).year
+    start_year = max(2017, cur_year - 9)
+    periods: list[dict[str, str]] = []
+    for yr in range(start_year, cur_year + 1):
+        is_ytd = yr == cur_year
+        periods.append(
+            {
+                "id": str(yr),
+                "label": f"{yr}*" if is_ytd else str(yr),
+                "start_exclusive": f"{yr - 1}-12-31",
+                "min_end_date": (
+                    (_parse_date(last_real_date) - timedelta(days=20)).strftime("%Y-%m-%d")
+                    if is_ytd
+                    else f"{yr}-12-01"
+                ),
+                "end_inclusive": last_real_date if is_ytd else f"{yr}-12-31",
+            }
+        )
+    return periods
+
+
+def _build_half_yearly_periods(last_real_date: str) -> list[dict[str, str]]:
+    last_d = _parse_date(last_real_date)
+    cur_half = 1 if last_d.month <= 6 else 2
+    cur_idx = last_d.year * 2 + (cur_half - 1)
+    periods: list[dict[str, str]] = []
+    # Last 10 half-years (5 years, purely covered by PSX Lens real daily closes)
+    for idx in range(cur_idx - 9, cur_idx + 1):
+        yr, half_zero = divmod(idx, 2)
+        half = half_zero + 1
+        is_current = idx == cur_idx
+        if half == 1:
+            start_excl = f"{yr - 1}-12-31"
+            end_incl = last_real_date if is_current else f"{yr}-06-30"
+            min_end = (last_d - timedelta(days=20)).strftime("%Y-%m-%d") if is_current else f"{yr}-06-01"
+            label = _format_period_month_range(yr, 1, last_real_date) if is_current else f"H1 {yr}"
+        else:
+            start_excl = f"{yr}-06-30"
+            end_incl = last_real_date if is_current else f"{yr}-12-31"
+            min_end = (last_d - timedelta(days=20)).strftime("%Y-%m-%d") if is_current else f"{yr}-12-01"
+            label = _format_period_month_range(yr, 7, last_real_date) if is_current else f"H2 {yr}"
+        periods.append(
+            {
+                "id": f"H{half}-{yr}",
+                "label": label,
+                "start_exclusive": start_excl,
+                "min_end_date": min_end,
+                "end_inclusive": end_incl,
+            }
+        )
+    return periods
+
+
+def _build_quarterly_periods(last_real_date: str) -> list[dict[str, str]]:
+    last_d = _parse_date(last_real_date)
+    cur_q = (last_d.month - 1) // 3 + 1
+    cur_idx = last_d.year * 4 + (cur_q - 1)
+    q_ends = {1: "03-31", 2: "06-30", 3: "09-30", 4: "12-31"}
+    q_mins = {1: "03-01", 2: "06-01", 3: "09-01", 4: "12-01"}
+    periods: list[dict[str, str]] = []
+    for idx in range(cur_idx - 7, cur_idx + 1):
+        yr, q_zero = divmod(idx, 4)
+        q = q_zero + 1
+        is_current = idx == cur_idx
+        prev_idx = idx - 1
+        prev_yr, prev_q_zero = divmod(prev_idx, 4)
+        prev_q = prev_q_zero + 1
+        periods.append(
+            {
+                "id": f"Q{q}-{yr}",
+                "label": f"Q{q} {yr}*" if is_current else f"Q{q} {yr}",
+                "start_exclusive": f"{prev_yr}-{q_ends[prev_q]}",
+                "min_end_date": (
+                    (last_d - timedelta(days=20)).strftime("%Y-%m-%d")
+                    if is_current
+                    else f"{yr}-{q_mins[q]}"
+                ),
+                "end_inclusive": last_real_date if is_current else f"{yr}-{q_ends[q]}",
+            }
+        )
+    return periods
+
+
+def _compute_grid(
+    periods: list[dict[str, str]],
+    adjusted_stocks: dict[str, list[tuple[str, float]]],
+    kse_series: list[tuple[str, float]],
+) -> dict[str, Any]:
+    columns: list[dict[str, Any]] = []
+    for period in periods:
+        kse_ret = period_return_pct(
+            kse_series,
+            period["start_exclusive"],
+            period["min_end_date"],
+            period["end_inclusive"],
+            max_start_lag_days=30,
+        )
+        tiles: list[dict[str, Any]] = []
+        for cfg in SECTOR_RETURN_CONFIG:
+            stock_rows: list[dict[str, Any]] = []
+            valid_returns: list[float] = []
+            for sym in cfg["stocks"]:
+                ret = period_return_pct(
+                    adjusted_stocks.get(sym, []),
+                    period["start_exclusive"],
+                    period["min_end_date"],
+                    period["end_inclusive"],
+                )
+                stock_rows.append({"symbol": sym, "return_pct": ret})
+                if ret is not None:
+                    valid_returns.append(ret)
+
+            median_ret = round(statistics.median(valid_returns), 1) if valid_returns else None
+            stock_rows.sort(key=lambda r: (r["return_pct"] is None, -(r["return_pct"] or 0.0), r["symbol"]))
+            tiles.append(
+                {
+                    "sector": cfg["name"],
+                    "color": cfg["color"],
+                    "text_color": cfg["text_color"],
+                    "return_pct": median_ret,
+                    "valid_count": len(valid_returns),
+                    "total_count": len(cfg["stocks"]),
+                    "stocks": stock_rows,
+                }
+            )
+
+        # Rank best to worst; any N/A sector sinks to bottom
+        tiles.sort(key=lambda t: (t["return_pct"] is None, -(t["return_pct"] or 0.0), t["sector"]))
+        columns.append(
+            {
+                "id": period["id"],
+                "label": period["label"],
+                "kse100_return_pct": kse_ret,
+                "sectors": tiles,
+            }
+        )
+
+    return {"periods": [p["label"] for p in periods], "columns": columns}
+
+
+def _compute_sector_kings(
+    yearly_periods: list[dict[str, str]],
+    adjusted_stocks: dict[str, list[tuple[str, float]]],
+) -> list[dict[str, Any]]:
+    kings: list[dict[str, Any]] = []
+    for cfg in SECTOR_RETURN_CONFIG:
+        stock_rows: list[dict[str, Any]] = []
+        median_by_period: list[float | None] = []
+
+        for period in yearly_periods:
+            vals = []
+            for sym in cfg["stocks"]:
+                ret = period_return_pct(
+                    adjusted_stocks.get(sym, []),
+                    period["start_exclusive"],
+                    period["min_end_date"],
+                    period["end_inclusive"],
+                )
+                if ret is not None:
+                    vals.append(ret)
+            median_by_period.append(round(statistics.median(vals), 1) if vals else None)
+
+        for sym in cfg["stocks"]:
+            returns = [
+                period_return_pct(
+                    adjusted_stocks.get(sym, []),
+                    period["start_exclusive"],
+                    period["min_end_date"],
+                    period["end_inclusive"],
+                )
+                for period in yearly_periods
+            ]
+            stock_rows.append({"symbol": sym, "returns": returns})
+
+        kings.append(
+            {
+                "sector": cfg["name"],
+                "color": cfg["color"],
+                "text_color": cfg["text_color"],
+                "site_sectors": list(cfg["site_sectors"]),
+                "periods": [p["label"] for p in yearly_periods],
+                "median_returns": median_by_period,
+                "stocks": stock_rows,
+            }
+        )
+    return kings
+
+
+def compute_sector_returns(
+    live_quotes: dict[str, dict[str, Any]] | None = None,
+    live_kse100: dict[str, Any] | None = None,
+    eod_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build Yearly, Half-Yearly, Quarterly ranking grids & Sector Kings from EOD history + optional live overlay."""
+    eod = eod_override if eod_override is not None else _load_eod_data()
+
+    adjusted_stocks: dict[str, list[tuple[str, float]]] = {}
+    all_splits: list[dict[str, Any]] = []
+    pre_adjusted_splits: list[dict[str, Any]] = []
+    partial_stocks: list[dict[str, Any]] = []
+    latest_dates: list[str] = []
+
+    for cfg in SECTOR_RETURN_CONFIG:
+        for sym in cfg["stocks"]:
+            info = eod.get("stocks", {}).get(sym)
+            if not info or not info.get("bars"):
+                partial_stocks.append({"symbol": sym, "sector": cfg["name"], "status": "missing"})
+                continue
+
+            raw_bars = [list(b) for b in info["bars"]]
+            live = live_quotes.get(sym) if live_quotes else None
+            if live and live.get("price") and float(live["price"]) > 0 and live.get("date"):
+                live_dt = str(live["date"])[:10]
+                if not raw_bars or live_dt >= raw_bars[-1][0]:
+                    if raw_bars and raw_bars[-1][0] == live_dt:
+                        raw_bars[-1][1] = float(live["price"])
+                    else:
+                        raw_bars.append([live_dt, float(live["price"])])
+
+            adj_bars, split_events = adjust_splits(sym, raw_bars)
+            adjusted_stocks[sym] = adj_bars
+            all_splits.extend(split_events)
+            for ks in info.get("known_splits") or []:
+                pre_adjusted_splits.append({"symbol": sym, **ks})
+            if adj_bars:
+                latest_dates.append(adj_bars[-1][0])
+                fdt = adj_bars[0][0]
+                ldt = adj_bars[-1][0]
+                if fdt > "2016-12-31" or ldt < "2026-11-25":
+                    partial_stocks.append(
+                        {
+                            "symbol": sym,
+                            "sector": cfg["name"],
+                            "first_date": fdt,
+                            "last_date": ldt,
+                            "source": info.get("source"),
+                        }
+                    )
+
+    kse_raw = [list(b) for b in eod.get("kse100", {}).get("bars", [])]
+    if live_kse100 and live_kse100.get("value") and float(live_kse100["value"]) > 0 and live_kse100.get("date"):
+        kdt = str(live_kse100["date"])[:10]
+        if not kse_raw or kdt >= kse_raw[-1][0]:
+            if kse_raw and kse_raw[-1][0] == kdt:
+                kse_raw[-1][1] = float(live_kse100["value"])
+            else:
+                kse_raw.append([kdt, float(live_kse100["value"])])
+    kse_series = [(str(b[0])[:10], float(b[1])) for b in sorted(kse_raw, key=lambda x: x[0])]
+
+    all_dates = list(latest_dates)
+    if kse_series:
+        all_dates.append(kse_series[-1][0])
+    last_real_date = max(all_dates) if all_dates else (eod.get("last_date") or date.today().strftime("%Y-%m-%d"))
+    yearly_periods = _build_yearly_periods(last_real_date)
+    half_yearly_periods = _build_half_yearly_periods(last_real_date)
+    quarterly_periods = _build_quarterly_periods(last_real_date)
+
+    all_splits.sort(key=lambda x: (x["date"], x["symbol"]))
+
+    return {
+        "as_of": last_real_date,
+        "first_date": eod.get("first_date"),
+        "stock_count": len(adjusted_stocks),
+        "total_configured": sum(len(c["stocks"]) for c in SECTOR_RETURN_CONFIG),
+        "missing_stocks": eod.get("missing_stocks", []),
+        "partial_stocks": partial_stocks,
+        "kse100_first_date": eod.get("kse100", {}).get("first_date"),
+        "kse100_daily_first": eod.get("kse100", {}).get("daily_first"),
+        "split_events": all_splits,
+        "pre_adjusted_splits": sorted(pre_adjusted_splits, key=lambda x: (x["date"], x["symbol"])),
+        "legend": [
+            {
+                "sector": cfg["name"],
+                "color": cfg["color"],
+                "text_color": cfg["text_color"],
+                "stocks": list(cfg["stocks"]),
+                "site_sectors": list(cfg["site_sectors"]),
+            }
+            for cfg in SECTOR_RETURN_CONFIG
+        ],
+        "yearly": _compute_grid(yearly_periods, adjusted_stocks, kse_series),
+        "half_yearly": _compute_grid(half_yearly_periods, adjusted_stocks, kse_series),
+        "quarterly": _compute_grid(quarterly_periods, adjusted_stocks, kse_series),
+        "sector_kings": _compute_sector_kings(yearly_periods, adjusted_stocks),
+    }
+
+
+def get_sector_returns_payload(provider: Any = None, ttl_seconds: float = 120.0) -> dict[str, Any]:
+    """Cached accessor merging latest live PSX Lens prices onto the verified EOD dataset."""
+    global _RESULT_CACHE
+    now = time.monotonic()
+    if _RESULT_CACHE is not None and (now - _RESULT_CACHE[0]) < ttl_seconds:
+        return _RESULT_CACHE[1]
+
+    live_quotes: dict[str, dict[str, Any]] = {}
+    live_kse100: dict[str, Any] | None = None
+    if provider is not None:
+        try:
+            bundle = provider._market_bundle()
+            if isinstance(bundle, dict):
+                as_of_dt = str(bundle.get("last_updated") or "")[:10]
+                if not as_of_dt:
+                    as_of_dt = datetime.now().strftime("%Y-%m-%d")
+                for sym, row in (bundle.get("stocks") or {}).items():
+                    if row and row.get("price"):
+                        live_quotes[sym] = {"price": float(row["price"]), "date": str(row.get("date") or as_of_dt)[:10]}
+                k = bundle.get("kse100")
+                if isinstance(k, dict) and k.get("value"):
+                    live_kse100 = {"value": float(k["value"]), "date": str(k.get("as_of") or as_of_dt)[:10]}
+        except Exception:
+            pass
+
+    payload = compute_sector_returns(live_quotes=live_quotes, live_kse100=live_kse100)
+    _RESULT_CACHE = (now, payload)
+    return payload

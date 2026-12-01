@@ -38,6 +38,7 @@ from ..services.intraday_collector import (
 from ..services.cache import market_data_cache
 from ..services.config import market_data_config
 from ..services.provider_errors import DataUnavailable, ProviderNotFound
+from ..services.sector_returns import get_sector_returns_payload
 
 router = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
@@ -572,6 +573,12 @@ def sectors(period: str = "1D", db: Session = Depends(get_db)):
         }
 
     return _cached_response(f"sectors:{requested}", "sector", load_sectors)
+
+
+@router.get("/sector-returns")
+def sector_returns():
+    active_provider = provider if _uses_psx_lens() else None
+    return get_sector_returns_payload(provider=active_provider)
 
 
 @router.get("/screener")
