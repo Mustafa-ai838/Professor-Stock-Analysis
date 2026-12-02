@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from .indicators import calculate_indicators
+from .indicators import calculate_latest_rsi
 
 logger = logging.getLogger(__name__)
 
@@ -25,12 +25,56 @@ _CORP_CACHE_FILE = _CACHE_DIR / ".screener_corp_cache.json"
 
 _TF_TTL_SECONDS = 4 * 3600
 _CORP_TTL_SECONDS = 12 * 3600
+_SERIES_CACHE_VERSION = 2
+_SPLIT_DROP_THRESHOLD = -0.38
 
 _tf_lock = threading.RLock()
 _corp_lock = threading.RLock()
 _memory_tf_cache: dict[str, Any] | None = None
+_live_metrics_memo: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+_eod_long_cache: dict[str, list[tuple[str, float]]] | None = None
 _memory_corp_cache: dict[str, dict[str, Any]] | None = None
 _warm_started = False
+
+
+def _load_long_eod_stocks() -> dict[str, list[tuple[str, float]]]:
+    global _eod_long_cache
+    if _eod_long_cache is not None:
+        return _eod_long_cache
+    data_path = Path(__file__).resolve().parents[1] / "data" / "sector_history_eod.json"
+    loaded: dict[str, list[tuple[str, float]]] = {}
+    try:
+        if data_path.exists():
+            raw = json.loads(data_path.read_text(encoding="utf-8")).get("stocks", {})
+            if isinstance(raw, dict):
+                for sym, info in raw.items():
+                    bars = info.get("bars") if isinstance(info, dict) else None
+                    if isinstance(bars, list):
+                        loaded[sym.upper()] = [
+                            (str(b[0])[:10], round(float(b[1]), 4))
+                            for b in bars
+                            if isinstance(b, (list, tuple)) and len(b) >= 2 and float(b[1]) > 0
+                        ]
+    except Exception as exc:
+        logger.debug("Could not load long EOD history: %s", exc)
+    _eod_long_cache = loaded
+    return _eod_long_cache
+
+
+def _adjust_series_splits(cleaned: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Adjust out unadjusted splits/bonuses (>= 38% single-day close drop) backwards."""
+    if len(cleaned) < 2:
+        return cleaned
+    for idx in range(1, len(cleaned)):
+        prev_close = cleaned[idx - 1]["close"]
+        cur_close = cleaned[idx]["close"]
+        if prev_close <= 0:
+            continue
+        if (cur_close - prev_close) / prev_close <= _SPLIT_DROP_THRESHOLD:
+            factor = cur_close / prev_close
+            for j in range(idx):
+                cleaned[j]["close"] = round(cleaned[j]["close"] * factor, 4)
+    return cleaned
 
 
 def _pkt_today() -> str:
@@ -63,6 +107,59 @@ def _client(timeout_sec: float = 12.0, max_conn: int = 24) -> httpx.Client:
     )
 
 
+def _prepare_cleaned_bars(symbol: str | None, bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize remote daily bars, prepend 12Y EOD history when available, and adjust splits."""
+    by_date: dict[str, dict[str, Any]] = {}
+    for point in bars:
+        if isinstance(point, dict):
+            date = point.get("date")
+            close = _number(point.get("close"))
+            vol = _integer(point.get("volume"))
+        elif isinstance(point, (list, tuple)) and len(point) >= 2:
+            date = point[0]
+            close = _number(point[1])
+            vol = _integer(point[2]) if len(point) >= 3 else 0
+        else:
+            continue
+        if not isinstance(date, str) or close is None or close <= 0:
+            continue
+        dt_str = date[:10]
+        by_date[dt_str] = {
+            "date": dt_str,
+            "close": round(close, 4),
+            "volume": max(0, vol or 0),
+        }
+
+    if symbol:
+        long_bars = _load_long_eod_stocks().get(symbol.upper())
+        if long_bars:
+            scale = 1.0
+            if by_date:
+                first_remote = min(by_date)
+                overlaps = [
+                    by_date[dt]["close"] / cl
+                    for dt, cl in long_bars
+                    if dt in by_date and cl > 0
+                ]
+                if overlaps:
+                    overlaps.sort()
+                    ratio = overlaps[len(overlaps) // 2]
+                    if abs(ratio - 1.0) >= 0.30:
+                        scale = ratio
+            else:
+                first_remote = "9999-12-31"
+            for dt, cl in long_bars:
+                if dt < first_remote and dt not in by_date:
+                    by_date[dt] = {
+                        "date": dt,
+                        "close": round(cl * scale, 4),
+                        "volume": 0,
+                    }
+
+    cleaned = [by_date[d] for d in sorted(by_date)]
+    return _adjust_series_splits(cleaned)
+
+
 def _compute_symbol_timeframes(
     bars: list[dict[str, Any]],
     spot_price: float,
@@ -70,26 +167,15 @@ def _compute_symbol_timeframes(
     spot_change_pct: float,
     spot_volume: int | None,
     last_traded: str | None,
+    precleaned: bool = False,
 ) -> dict[str, Any]:
-    """Compute genuine Daily, Weekly, and Monthly metrics from historical OHLCV bars."""
-    cleaned: list[dict[str, Any]] = []
-    for point in bars:
-        if not isinstance(point, dict):
-            continue
-        date = point.get("date")
-        close = _number(point.get("close"))
-        vol = _integer(point.get("volume"))
-        if not isinstance(date, str) or close is None or close <= 0:
-            continue
-        cleaned.append({
-            "date": date[:10],
-            "close": round(close, 2),
-            "volume": max(0, vol or 0),
-        })
+    """Compute genuine Daily, Weekly, and Monthly metrics from split-adjusted historical OHLCV bars."""
+    if precleaned:
+        cleaned = [{"date": b["date"], "close": b["close"], "volume": b["volume"]} for b in bars]
+    else:
+        cleaned = _prepare_cleaned_bars(None, bars)
 
-    cleaned.sort(key=lambda b: b["date"])
-
-    # Ensure the latest session aligns with the live/delayed quote snapshot
+    # Ensure the latest session aligns cleanly with the live/delayed quote snapshot
     day_str = last_traded[:10] if isinstance(last_traded, str) and len(last_traded) >= 10 else None
     if day_str:
         if cleaned and cleaned[-1]["date"] == day_str:
@@ -114,7 +200,7 @@ def _compute_symbol_timeframes(
     )
     daily_change_pct = round(spot_change_pct, 2)
     daily_volume = spot_volume if spot_volume is not None else (dv[-1] if dv else None)
-    rsi_daily = calculate_indicators(dc)["latest_rsi"] if len(dc) >= 15 else None
+    rsi_daily = calculate_latest_rsi(dc) if len(dc) >= 15 else None
 
     if len(dc) >= 5:
         w_slice = dc[-5:]
@@ -142,7 +228,7 @@ def _compute_symbol_timeframes(
             weekly_order.append(key)
         weekly_map[key] = bar["close"]
     weekly_closes = [weekly_map[k] for k in weekly_order]
-    rsi_weekly = calculate_indicators(weekly_closes)["latest_rsi"] if len(weekly_closes) >= 15 else None
+    rsi_weekly = calculate_latest_rsi(weekly_closes) if len(weekly_closes) >= 15 else None
 
     if len(dc) >= 10:
         m_slice = dc[-21:]
@@ -166,7 +252,7 @@ def _compute_symbol_timeframes(
             monthly_order.append(ym)
         monthly_map[ym] = bar["close"]
     monthly_closes = [monthly_map[k] for k in monthly_order]
-    rsi_monthly = calculate_indicators(monthly_closes)["latest_rsi"] if len(monthly_closes) >= 15 else None
+    rsi_monthly = calculate_latest_rsi(monthly_closes) if len(monthly_closes) >= 15 else None
 
     return {
         "daily_price": daily_price,
@@ -207,34 +293,80 @@ def _write_disk_json(path: Path, payload: dict[str, Any]) -> None:
         logger.debug("Could not write cache file %s: %s", path.name, exc)
 
 
+def _apply_live_metrics(
+    by_sym: dict[str, dict[str, Any]],
+    series_map: dict[str, list[dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Compute/update RSI and timeframe prices against the latest live spot quote per symbol."""
+    out: dict[str, dict[str, Any]] = {}
+    for sym, stock in by_sym.items():
+        bars = series_map.get(sym)
+        if not bars:
+            continue
+        spot_price = float(stock["price"])
+        spot_change = _number(stock.get("change"))
+        spot_chg_pct = float(stock["change_pct"])
+        spot_vol = _integer(stock.get("volume"))
+        last_traded = stock.get("last_traded")
+        tail_sig = bars[-1]["date"] if bars else ""
+        sig = (len(bars), tail_sig, round(spot_price, 2), spot_vol, str(last_traded or "")[:10])
+        cached = _live_metrics_memo.get(sym)
+        if cached is not None and cached[0] == sig:
+            out[sym] = cached[1]
+            continue
+        metrics = _compute_symbol_timeframes(
+            bars=bars,
+            spot_price=spot_price,
+            spot_change=spot_change,
+            spot_change_pct=spot_chg_pct,
+            spot_volume=spot_vol,
+            last_traded=last_traded,
+            precleaned=True,
+        )
+        _live_metrics_memo[sym] = (sig, metrics)
+        out[sym] = metrics
+    return out
+
+
 def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = True) -> dict[str, dict[str, Any]]:
-    """Return cached timeframe metrics per symbol, loading batched /v1/prices once per session."""
+    """Return live timeframe metrics per symbol, caching multi-year history once per session."""
     global _memory_tf_cache
     now = time.time()
     today = _pkt_today()
+    by_sym = {s["symbol"].upper(): s for s in stocks if isinstance(s.get("symbol"), str)}
+    if not by_sym:
+        return {}
 
     with _tf_lock:
         if _memory_tf_cache is None:
             disk = _read_disk_json(_TF_CACHE_FILE)
-            if disk and isinstance(disk.get("symbols"), dict):
-                _memory_tf_cache = disk
+            if disk and disk.get("version") == _SERIES_CACHE_VERSION:
+                if isinstance(disk.get("series"), dict):
+                    _memory_tf_cache = disk
+                elif isinstance(disk.get("raw"), dict):
+                    rebuilt = {
+                        sym: _prepare_cleaned_bars(sym, pts)
+                        for sym, pts in disk["raw"].items()
+                        if pts
+                    }
+                    _memory_tf_cache = {**disk, "series": rebuilt}
 
         cache_ok = (
             _memory_tf_cache is not None
+            and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION
             and (now - float(_memory_tf_cache.get("fetched_at", 0))) < _TF_TTL_SECONDS
             and _memory_tf_cache.get("session_date") == today
         )
         if cache_ok and _memory_tf_cache is not None:
-            return _memory_tf_cache["symbols"]
+            series_map: dict[str, list[dict[str, Any]]] = _memory_tf_cache["series"]
+            missing_syms = [s for s in by_sym if s not in series_map]
+            if not missing_syms:
+                return _apply_live_metrics(by_sym, series_map)
 
-        if not blocking and _memory_tf_cache and isinstance(_memory_tf_cache.get("symbols"), dict):
-            return _memory_tf_cache["symbols"]
+        if not blocking and _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
+            return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
 
-        by_sym = {s["symbol"]: s for s in stocks if isinstance(s.get("symbol"), str)}
         symbols = list(by_sym.keys())
-        if not symbols:
-            return {}
-
         # PSX Lens /v1/prices rejects >25 unique symbols per request with 400
         chunks = [symbols[i:i + 25] for i in range(0, len(symbols), 25)]
         bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
@@ -242,61 +374,87 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
         try:
             with _client(timeout_sec=14.0, max_conn=24) as client:
                 def fetch_chunk(chunk: list[str]) -> dict[str, Any]:
-                    try:
-                        resp = client.get(
-                            "/v1/prices",
-                            params={"symbols": ",".join(chunk), "limit": 380},
-                        )
-                        resp.raise_for_status()
-                        return resp.json()
-                    except Exception:
-                        return {}
+                    for attempt in range(2):
+                        try:
+                            resp = client.get(
+                                "/v1/prices",
+                                params={"symbols": ",".join(chunk), "limit": 380},
+                            )
+                            resp.raise_for_status()
+                            return resp.json()
+                        except Exception:
+                            if attempt == 1:
+                                return {}
+                            time.sleep(0.15)
+                    return {}
 
-                with ThreadPoolExecutor(max_workers=19) as pool:
-                    futures = [pool.submit(fetch_chunk, chunk) for chunk in chunks]
-                    try:
-                        for fut in as_completed(futures, timeout=14.0):
-                            payload = fut.result()
-                            data_map = payload.get("data") if isinstance(payload, dict) else None
-                            if not isinstance(data_map, dict):
-                                continue
-                            for sym, item in data_map.items():
-                                if isinstance(item, dict) and isinstance(item.get("data"), list):
-                                    bars_by_symbol[sym.upper()] = item["data"]
-                    except TimeoutError:
-                        logger.warning("Screener batched price enrichment hit 18s deadline (%d symbols loaded).", len(bars_by_symbol))
+                pool = ThreadPoolExecutor(max_workers=12)
+                futures = [pool.submit(fetch_chunk, chunk) for chunk in chunks]
+                try:
+                    for fut in as_completed(futures, timeout=16.0):
+                        payload = fut.result()
+                        data_map = payload.get("data") if isinstance(payload, dict) else None
+                        if not isinstance(data_map, dict):
+                            continue
+                        for sym, item in data_map.items():
+                            if isinstance(item, dict) and isinstance(item.get("data"), list):
+                                bars_by_symbol[sym.upper()] = item["data"]
+                except TimeoutError:
+                    logger.warning("Screener batched price enrichment hit 12s deadline (%d symbols loaded).", len(bars_by_symbol))
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
             logger.warning("Screener batched price enrichment fell back cleanly: %s", exc)
-            if _memory_tf_cache and isinstance(_memory_tf_cache.get("symbols"), dict):
-                return _memory_tf_cache["symbols"]
+            if _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
+                return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
             return {}
 
-        if not bars_by_symbol and _memory_tf_cache and isinstance(_memory_tf_cache.get("symbols"), dict):
-            return _memory_tf_cache["symbols"]
+        if not bars_by_symbol and _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
+            return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
 
-        metrics_map: dict[str, dict[str, Any]] = {}
-        for sym, stock in by_sym.items():
-            bars = bars_by_symbol.get(sym, [])
-            if not bars:
+        # Keep compact [date, close, vol] tuples in disk/memory cache while stitching 12Y EOD in memory
+        raw_cache = dict(_memory_tf_cache.get("raw", {})) if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION else {}
+        series_map: dict[str, list[dict[str, Any]]] = dict(_memory_tf_cache.get("series", {})) if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION else {}
+
+        for sym in by_sym:
+            raw_bars = bars_by_symbol.get(sym)
+            if raw_bars is None and sym in series_map:
                 continue
-            metrics_map[sym] = _compute_symbol_timeframes(
-                bars=bars,
-                spot_price=float(stock["price"]),
-                spot_change=_number(stock.get("change")),
-                spot_change_pct=float(stock["change_pct"]),
-                spot_volume=_integer(stock.get("volume")),
-                last_traded=stock.get("last_traded"),
-            )
+            compact: list[list[Any]] = []
+            for pt in raw_bars or []:
+                if not isinstance(pt, dict):
+                    continue
+                dt = pt.get("date")
+                cl = _number(pt.get("close"))
+                if not isinstance(dt, str) or cl is None or cl <= 0:
+                    continue
+                compact.append([dt[:10], round(cl, 4), max(0, _integer(pt.get("volume")) or 0)])
+            if compact:
+                raw_cache[sym] = compact
+            cleaned = _prepare_cleaned_bars(sym, raw_bars or raw_cache.get(sym, []))
+            if cleaned:
+                series_map[sym] = cleaned
 
-        if len(metrics_map) >= 100 or not _memory_tf_cache:
+        if len(series_map) >= 100 or not _memory_tf_cache:
             _memory_tf_cache = {
+                "version": _SERIES_CACHE_VERSION,
                 "fetched_at": now,
                 "session_date": today,
-                "symbols": metrics_map,
+                "raw": raw_cache,
+                "series": series_map,
             }
-            if len(metrics_map) >= 100:
-                _write_disk_json(_TF_CACHE_FILE, _memory_tf_cache)
-        return metrics_map
+            _live_metrics_memo.clear()
+            if len(series_map) >= 100:
+                _write_disk_json(
+                    _TF_CACHE_FILE,
+                    {
+                        "version": _SERIES_CACHE_VERSION,
+                        "fetched_at": now,
+                        "session_date": today,
+                        "raw": raw_cache,
+                    },
+                )
+        return _apply_live_metrics(by_sym, series_map)
 
 
 def _is_financial_results_title(title: str) -> bool:

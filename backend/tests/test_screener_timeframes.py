@@ -108,6 +108,49 @@ class ScreenerTimeframeTests(unittest.TestCase):
         self.assertEqual(info["last_earning_date"], "2026-10-30")
         self.assertEqual(info["next_earning_date"], "2026-12-03")
 
+    def test_wilder_rma_rsi_and_split_adjusted_live_recalc(self):
+        from app.services.indicators import calculate_indicators, calculate_latest_rsi
+        from app.services.screener_enrichment import _compute_symbol_timeframes
+
+        # Series with early decline followed by steady rebound: Wilder RMA retains earlier losses unlike Cutler SMA
+        closes = [
+            100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86,
+            87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101,
+        ]
+        # Manual Wilder RMA check
+        deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+        ag = sum(max(d, 0.0) for d in deltas[:14]) / 14
+        al = sum(max(-d, 0.0) for d in deltas[:14]) / 14
+        for d in deltas[14:]:
+            ag = (ag * 13 + max(d, 0.0)) / 14
+            al = (al * 13 + max(-d, 0.0)) / 14
+        expected_wilder = round(100.0 - 100.0 / (1.0 + ag / al), 2)
+
+        self.assertEqual(calculate_latest_rsi(closes), expected_wilder)
+        self.assertEqual(calculate_indicators(closes)["latest_rsi"], expected_wilder)
+        # Ensure it is NOT Cutler's 14-bar simple average (= 100.0 for the final 14 consecutive up bars!)
+        self.assertLess(expected_wilder, 95.0)
+
+        # Unadjusted split (-80% drop in middle) must be adjusted out cleanly and RSI must respond live to spot price
+        bars = []
+        price = 500.0
+        for m in range(18):
+            dt = f"{2025 + (m // 12):04d}-{(m % 12) + 1:02d}-15"
+            if m == 10:
+                price = price * 0.20  # 5:1 split (-80%)
+            elif m % 3 == 0:
+                price = price * 0.97  # Small pullback so RSI < 100
+            else:
+                price = price * 1.05
+            bars.append({"date": dt, "close": round(price, 2), "volume": 10000})
+
+        metrics_low = _compute_symbol_timeframes(bars, price * 0.96, -1.0, -1.0, 12000, "2026-12-02")
+        metrics_high = _compute_symbol_timeframes(bars, price * 1.15, 5.0, 5.0, 15000, "2026-12-02")
+        self.assertIsNotNone(metrics_low["rsi_monthly"])
+        self.assertGreater(metrics_low["rsi_monthly"], 60.0)
+        self.assertLess(metrics_low["rsi_monthly"], 95.0)
+        self.assertGreater(metrics_high["rsi_monthly"], metrics_low["rsi_monthly"])
+
 
 if __name__ == "__main__":
     unittest.main()

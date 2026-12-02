@@ -1,6 +1,27 @@
 from math import sqrt
 
 
+def calculate_latest_rsi(closes: list[float], period: int = 14) -> float | None:
+    """Compute TradingView/StockAnalysis-compatible Wilder RMA RSI for the latest close."""
+    length = len(closes)
+    if length <= period:
+        return None
+    first_changes = [closes[pos] - closes[pos - 1] for pos in range(1, period + 1)]
+    avg_gain = sum(max(value, 0.0) for value in first_changes) / period
+    avg_loss = sum(max(-value, 0.0) for value in first_changes) / period
+    for index in range(period + 1, length):
+        delta = closes[index] - closes[index - 1]
+        gain = max(delta, 0.0)
+        loss = max(-delta, 0.0)
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+    if avg_loss == 0:
+        return 50.0 if avg_gain == 0 else 100.0
+    if avg_gain == 0:
+        return 0.0
+    return round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 2)
+
+
 def calculate_indicators(closes: list[float]) -> dict:
     length = len(closes)
 
@@ -11,11 +32,28 @@ def calculate_indicators(closes: list[float]) -> dict:
         return values
 
     rsi: list[float | None] = [None] * length
-    for index in range(14, length):
-        changes = [closes[pos] - closes[pos - 1] for pos in range(index - 13, index + 1)]
-        gains = sum(max(value, 0) for value in changes) / 14
-        losses = sum(max(-value, 0) for value in changes) / 14
-        rsi[index] = round(100 if losses == 0 else 100 - 100 / (1 + gains / losses), 2)
+    if length > 14:
+        first_changes = [closes[pos] - closes[pos - 1] for pos in range(1, 15)]
+        avg_gain = sum(max(value, 0.0) for value in first_changes) / 14
+        avg_loss = sum(max(-value, 0.0) for value in first_changes) / 14
+        if avg_loss == 0:
+            rsi[14] = 50.0 if avg_gain == 0 else 100.0
+        elif avg_gain == 0:
+            rsi[14] = 0.0
+        else:
+            rsi[14] = round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 2)
+        for index in range(15, length):
+            delta = closes[index] - closes[index - 1]
+            gain = max(delta, 0.0)
+            loss = max(-delta, 0.0)
+            avg_gain = (avg_gain * 13 + gain) / 14
+            avg_loss = (avg_loss * 13 + loss) / 14
+            if avg_loss == 0:
+                rsi[index] = 50.0 if avg_gain == 0 else 100.0
+            elif avg_gain == 0:
+                rsi[index] = 0.0
+            else:
+                rsi[index] = round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 2)
 
     def ema(period: int) -> list[float | None]:
         values: list[float | None] = [None] * length
