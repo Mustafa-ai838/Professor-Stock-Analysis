@@ -5,8 +5,11 @@
 - Drawing toolbar and SVG drawing layer implemented for the chart page.
 - Frontend production build: **PASS** (`npm run build`).
 - Backend syntax check: **PASS** (`python -m py_compile` on changed backend files).
-- Backend API tests: **BLOCKED** in the shared worktree. Importing the app fails because `backend/app/models/user_data.py` currently declares `StockNote` twice. That file belongs to concurrent work and was left untouched.
-- Live Vercel verification: **PENDING** deployment.
+- Backend API tests: **PASS** (6 tests, including chart drawing persistence).
+- Live Vercel deployment: **PASS** at `https://professor-stock-analysis.vercel.app/chart`.
+- Live drawing persistence API: **PASS** for PUT and subsequent GET/ reload checks.
+- Live drawing toolbar: **PASS**; it renders and the tool selection state is active.
+- Live desktop draw interaction: **PARTIAL**; tool selection and first-point state work, but full two-point rendering needs a final browser interaction pass.
 - Touch drawing: **NOT SUPPORTED**; drawing stays desktop-only so chart touch gestures remain available.
 
 ## Behavior implemented

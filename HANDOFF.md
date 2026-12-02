@@ -16,4 +16,4 @@ The toolbar provides the ten requested tools, selection and dragging, color/widt
 
 ## Validation and release
 
-The frontend production build and Python syntax checks pass. The backend test module currently cannot import the app in the shared worktree because another uncommitted change declares `StockNote` twice in `backend/app/models/user_data.py`; that file was not modified. The live Vercel deployment and manual interaction checks remain pending.
+The frontend production build and Python syntax checks pass. The backend API suite passes 6 tests. The live chart and persistence API were verified on Vercel for OGDC; the live browser confirmed toolbar rendering and PUT/GET persistence. Full multi-tool mouse drawing and real coarse-pointer testing need a final browser pass.
