@@ -17,7 +17,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models
+from .models.chart_drawing import ChartDrawingDocument
 from .api import initialize_database, router
+from .api.chart_drawings import router as chart_drawings_router
 from .database import Base, SessionLocal, engine
 from .services.intraday_collector import run_collector_loop
 
@@ -64,6 +66,7 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(router)
+app.include_router(chart_drawings_router)
 logging.getLogger(__name__).info("Market data provider initialized with PSX Lens feed.")
 
 FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

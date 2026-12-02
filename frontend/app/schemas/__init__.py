@@ -1,4 +1,31 @@
 from .auth import AuthInput, AuthResponse, CurrentUserResponse
-from .stock import HoldingInput, PreferenceInput, WatchlistInput
+from .stock import (
+    FavoriteSectorInput,
+    FavoriteStockInput,
+    HoldingInput,
+    PreferenceInput,
+    PriceAlertCreate,
+    PriceAlertUpdate,
+    SectorReturnsSettingsInput,
+    UserImportPayload,
+    WatchlistGroupCreate,
+    WatchlistGroupUpdate,
+    WatchlistInput,
+)
 
-__all__ = ["AuthInput", "AuthResponse", "CurrentUserResponse", "HoldingInput", "PreferenceInput", "WatchlistInput"]
+__all__ = [
+    "AuthInput",
+    "AuthResponse",
+    "CurrentUserResponse",
+    "FavoriteSectorInput",
+    "FavoriteStockInput",
+    "HoldingInput",
+    "PreferenceInput",
+    "PriceAlertCreate",
+    "PriceAlertUpdate",
+    "SectorReturnsSettingsInput",
+    "UserImportPayload",
+    "WatchlistGroupCreate",
+    "WatchlistGroupUpdate",
+    "WatchlistInput",
+]
