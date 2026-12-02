@@ -56,6 +56,10 @@ export function Dashboard() {
 
   // Load initial data (overview, history, screener stocks, news)
   useEffect(() => {
+    const loadingTimeout = window.setTimeout(() => {
+      setLoading(false);
+    }, 8000);
+
     async function init() {
       setLoading(true);
       try {
@@ -76,10 +80,12 @@ export function Dashboard() {
       } catch {
         setRefreshError(`Could not refresh (${formatTimeHHMM()})`);
       } finally {
+        window.clearTimeout(loadingTimeout);
         setLoading(false);
       }
     }
     void init();
+    return () => window.clearTimeout(loadingTimeout);
   }, []);
 
   // Update history when timeframe changes

@@ -512,7 +512,7 @@ export function Layout() {
               )}
             </div>
             <div className="market-session-pill">
-              <span className="status-dot-green" /> Pakistan Stock Exchange · Real-Time Insights (Demo Feed)
+              <span className="status-dot-green" /> Pakistan Stock Exchange · Real-Time Insights (PSX Live Feed)
             </div>
           </div>
 
@@ -522,7 +522,7 @@ export function Layout() {
 
           <footer className="site-footer">
             <span><b>Professor Stock Analysis</b> — Professional PSX Research Platform</span>
-            <span>Demonstration historical market dataset · Not financial advice</span>
+            <span>Verified PSX market data · Not financial advice</span>
           </footer>
         </div>
       </div>

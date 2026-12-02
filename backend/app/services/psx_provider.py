@@ -777,6 +777,46 @@ class PSXLensProviderAdapter:
         requested = [s.strip().upper() for s in (symbols or []) if isinstance(s, str) and s.strip()]
         requested_set = set(requested)
 
+        if not requested:
+            live = self._psx_live_summary()
+            if live is not None and live.get("quotes"):
+                live_quotes = live["quotes"]
+                ordered_items = []
+                for sym in sorted(live_quotes):
+                    live_q = live_quotes[sym]
+                    if not isinstance(live_q, dict):
+                        continue
+                    ordered_items.append({
+                        "symbol": sym,
+                        "price": live_q.get("price"),
+                        "change": live_q.get("change"),
+                        "change_pct": live_q.get("change_pct"),
+                        "volume": live_q.get("volume"),
+                        "open": live_q.get("open"),
+                        "high": live_q.get("high"),
+                        "low": live_q.get("low"),
+                        "previous_close": live_q.get("previous_close"),
+                        "high_52w": None,
+                        "low_52w": None,
+                        "last_traded": live_q.get("last_traded"),
+                        "updated_at": live_q.get("updated_at"),
+                        "freshness_status": "LIVE",
+                        "data_source": self.source,
+                    })
+                is_open = self._config.is_market_open_now()
+                return {
+                    "items": ordered_items,
+                    "missing_symbols": [],
+                    "total_catalog": len(ordered_items),
+                    "data_source": self.source,
+                    "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+                    "market_is_open": is_open,
+                    "last_updated": live.get("source_timestamp") or live.get("fetched_at"),
+                    "checked_at": live.get("fetched_at") or datetime.now(_PKT).replace(microsecond=0).isoformat(),
+                    "freshness_status": "LIVE",
+                    "cache_status": "BYPASS",
+                }
+
         with ThreadPoolExecutor(max_workers=4) as pool:
             f_quotes = pool.submit(
                 self._cached_payload,
