@@ -125,6 +125,58 @@ class ProfessorStockApiTests(unittest.TestCase):
         preferences = self.client.get("/api/preferences", headers=headers).json()
         self.assertTrue(preferences["email_alerts"])
 
+    def test_chart_drawings_persist_per_user_and_symbol(self):
+        first_user = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": f"drawings-{uuid.uuid4().hex}@example.test",
+                "password": "temporary-test-password",
+            },
+        )
+        second_user = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": f"drawings-{uuid.uuid4().hex}@example.test",
+                "password": "temporary-test-password",
+            },
+        )
+        self.assertEqual(first_user.status_code, 201)
+        self.assertEqual(second_user.status_code, 201)
+        first_headers = {"Authorization": f"Bearer {first_user.json()['access_token']}"}
+        second_headers = {"Authorization": f"Bearer {second_user.json()['access_token']}"}
+        drawing = {
+            "id": "ogdc-trendline",
+            "tool": "trendline",
+            "timeframe": "1D",
+            "points": [
+                {"time": "2025-01-02", "price": 270.0},
+                {"time": "2025-01-03", "price": 275.0},
+            ],
+            "color": "#2962ff",
+            "width": 2,
+        }
+
+        saved = self.client.put(
+            "/api/chart/drawings/ogdc",
+            headers=first_headers,
+            json={"drawings": [drawing], "hidden": True},
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["symbol"], "OGDC")
+        self.assertEqual(
+            self.client.get("/api/chart/drawings/OGDC", headers=first_headers).json()["drawings"],
+            [drawing],
+        )
+        self.assertTrue(self.client.get("/api/chart/drawings/OGDC", headers=first_headers).json()["hidden"])
+        self.assertEqual(
+            self.client.get("/api/chart/drawings/OGDC", headers=second_headers).json()["drawings"],
+            [],
+        )
+        self.assertEqual(
+            self.client.get("/api/chart/drawings/HBL", headers=first_headers).json()["drawings"],
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,139 @@
+.chart-drawing-toolbar {
+  position: absolute;
+  z-index: 20;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 38px;
+  padding: 5px 3px;
+  border: 1px solid #e0e3eb;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 1px 5px rgba(19, 23, 34, 0.12);
+}
+.chart-drawing-stage .tv-legend-stack,
+.chart-drawing-stage .tv-subpane-legend {
+  left: 52px;
+}
+.chart-drawing-toolbar button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #5d606b;
+  cursor: pointer;
+}
+.chart-drawing-toolbar button:hover,
+.chart-drawing-toolbar button.active {
+  background: #e8efff;
+  color: #2962ff;
+}
+.chart-drawing-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.chart-drawing-separator {
+  width: 22px;
+  height: 1px;
+  margin: 3px 0;
+  background: #e0e3eb;
+}
+.chart-drawing-style {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #e0e3eb;
+}
+.chart-drawing-style input[type="color"] {
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid #d5d9e2;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+.chart-drawing-style select {
+  width: 34px;
+  padding: 1px;
+  border: 1px solid #d5d9e2;
+  border-radius: 3px;
+  color: #434651;
+  background: #fff;
+  font-size: 9px;
+}
+.chart-drawing-overlay {
+  position: absolute;
+  z-index: 8;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.chart-drawing-overlay.is-drawing {
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.chart-drawing-overlay .chart-drawing-item {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.chart-drawing-overlay .chart-drawing-item.selected {
+  filter: drop-shadow(0 0 2px rgba(41, 98, 255, 0.75));
+}
+.chart-drawing-overlay .chart-drawing-handle {
+  fill: #fff;
+  stroke: #2962ff;
+  stroke-width: 1.5;
+  pointer-events: all;
+  cursor: move;
+}
+.chart-drawing-overlay text {
+  fill: #434651;
+  stroke: #fff;
+  stroke-width: 3px;
+  paint-order: stroke;
+  font: 11px sans-serif;
+  pointer-events: none;
+}
+.chart-drawing-overlay .fib-label {
+  font-size: 10px;
+}
+.chart-drawing-timeframe-note,
+.chart-drawing-touch-note {
+  position: absolute;
+  z-index: 21;
+  left: 52px;
+  top: 8px;
+  padding: 5px 8px;
+  border: 1px solid #e0e3eb;
+  border-radius: 4px;
+  color: #5d606b;
+  background: rgba(255, 255, 255, 0.96);
+  font-size: 10px;
+  pointer-events: none;
+}
+.chart-drawing-touch-note {
+  display: none;
+  top: auto;
+  bottom: 8px;
+}
+@media (pointer: coarse) {
+  .chart-drawing-toolbar { display: none; }
+  .chart-drawing-touch-note { display: block; }
+  .chart-drawing-overlay.is-drawing { pointer-events: none; }
+  .chart-drawing-stage .tv-legend-stack,
+  .chart-drawing-stage .tv-subpane-legend { left: 12px; }
+}

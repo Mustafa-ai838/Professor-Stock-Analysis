@@ -26,6 +26,7 @@ import {
   type LineDashStyle,
 } from "./indicatorsMath";
 import type { SettingsTarget } from "./IndicatorModals";
+import { DrawingLayer } from "./DrawingLayer";
 
 interface TradingViewChartProps {
   symbol: string;
@@ -98,9 +99,12 @@ export function TradingViewChart({
   onToggleIndicator,
 }: TradingViewChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick", Time> | null>(null);
   const lastViewKeyRef = useRef<string>("");
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const [chartReady, setChartReady] = useState(false);
 
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [paneOffsets, setPaneOffsets] = useState<{ rsiTop: number }>({
@@ -269,6 +273,7 @@ export function TradingViewChart({
       },
     });
     chartRef.current = chart;
+    setChartReady(false);
 
     // --- PANE 0: Main Candlestick Chart ---
     const candleSeries = chart.addSeries(
@@ -297,6 +302,8 @@ export function TradingViewChart({
         close: b.close,
       })),
     );
+    candleSeriesRef.current = candleSeries;
+    setChartReady(true);
 
     // Bollinger Bands Overlay on Pane 0
     if (indicators.bollinger.enabled && computed.bb && indicators.bollinger.visible) {
@@ -636,6 +643,8 @@ export function TradingViewChart({
       chart.unsubscribeCrosshairMove(handleCrosshair);
       chart.remove();
       chartRef.current = null;
+      candleSeriesRef.current = null;
+      setChartReady(false);
     };
   }, [cleanBars, chartTimes, computed, indicators, isIntraday, symbol, timeframe]);
 
@@ -675,9 +684,18 @@ export function TradingViewChart({
   };
 
   return (
-    <div className="tv-chart-stage">
+    <div className="tv-chart-stage chart-drawing-stage" ref={stageRef}>
       {/* Main TradingView Canvas Host */}
       <div ref={containerRef} className="tv-chart-canvas" />
+      <DrawingLayer
+        symbol={symbol}
+        timeframe={timeframe}
+        chartTimes={chartTimes}
+        chart={chartReady ? chartRef.current : null}
+        candleSeries={chartReady ? candleSeriesRef.current : null}
+        stage={stageRef.current}
+        ready={chartReady}
+      />
 
       {/* Top-Left Legend Overlay: OHLC + Active Price Indicators (Pane 0) */}
       <div className="tv-legend-stack">
