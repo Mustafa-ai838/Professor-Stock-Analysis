@@ -1,10 +1,11 @@
 import json
 import secrets
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
@@ -25,6 +26,7 @@ from ..models import (
     WatchlistGroupItem,
     WatchlistStock,
 )
+from ..models.chart_drawing import ChartDrawingDocument
 from ..schemas import (
     AuthInput,
     FavoriteSectorInput,
@@ -1719,6 +1721,74 @@ def delete_price_alert(
     db.delete(alert)
     db.commit()
     return {"message": "Price alert deleted."}
+
+
+class ChartDrawingDocumentInput(BaseModel):
+    drawings: list[dict[str, Any]] = Field(max_length=500)
+    hidden: bool = False
+
+
+@router.get("/chart/drawings/{symbol}")
+def get_chart_drawings(
+    symbol: str,
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    row = db.scalar(
+        select(ChartDrawingDocument).where(
+            ChartDrawingDocument.user_id == user.id,
+            ChartDrawingDocument.symbol == normalized,
+        )
+    )
+    if row is None:
+        return {"symbol": normalized, "drawings": [], "hidden": False, "updated_at": None}
+    try:
+        document = json.loads(row.document_json)
+    except json.JSONDecodeError as error:
+        raise HTTPException(status_code=500, detail="Saved chart drawings are invalid.") from error
+    return {"symbol": normalized, **document, "updated_at": _utc_iso(row.updated_at)}
+
+
+@router.put("/chart/drawings/{symbol}")
+def save_chart_drawings(
+    symbol: str,
+    payload: ChartDrawingDocumentInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    document_json = json.dumps(payload.model_dump(), separators=(",", ":"), allow_nan=False)
+    if len(document_json) > 2_000_000:
+        raise HTTPException(status_code=413, detail="Chart drawings exceed the 2 MB limit.")
+    row = db.scalar(
+        select(ChartDrawingDocument).where(
+            ChartDrawingDocument.user_id == user.id,
+            ChartDrawingDocument.symbol == normalized,
+        )
+    )
+    if row is None:
+        row = ChartDrawingDocument(
+            user_id=user.id,
+            symbol=normalized,
+            document_json=document_json,
+        )
+        db.add(row)
+    else:
+        row.document_json = document_json
+        row.updated_at = utc_now()
+    db.commit()
+    db.refresh(row)
+    return {
+        "symbol": normalized,
+        "drawings": payload.drawings,
+        "hidden": payload.hidden,
+        "updated_at": _utc_iso(row.updated_at),
+    }
 
 
 @router.get("/user/export")
