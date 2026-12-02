@@ -15,7 +15,12 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { formatNumber } from "./ui";
+import {
+  formatDataUnavailableLabel,
+  formatMarketClosedLabel,
+  formatMarketTimestamp,
+  formatNumber,
+} from "./ui";
 import { api } from "../services/api";
 import { formatTimeHHMM, refreshMarketSchedule, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { useSaveBadge } from "../services/persistence";
@@ -92,13 +97,15 @@ export function Layout() {
   const apiOnline = schedule.apiOnline;
   const dataStatus = schedule.dataStatus;
   const marketStatus = schedule.marketStatus;
-  const statusPillOnline = Boolean(apiOnline) && !headerRefreshFailedAt;
+  const statusPillOnline = Boolean(apiOnline) && !headerRefreshFailedAt && !schedule.dataSourceUnavailable;
   const statusPillLabel = headerRefreshFailedAt
     ? `Could not refresh · ${headerRefreshFailedAt}`
+    : schedule.dataSourceUnavailable
+    ? "Data source unavailable"
     : apiOnline
     ? schedule.marketIsOpen
       ? dataStatus
-      : `${dataStatus} · CLOSED`
+      : "Market closed"
     : apiOnline === false
     ? "API Offline"
     : "Connecting";
@@ -445,29 +452,27 @@ export function Layout() {
               <span className="status-badge-open">{marketStatus === "MARKET CLOSED" ? "CLOSED" : "OPEN"}</span>
             </div>
             <div className="market-time">
-              {overview?.last_updated
-                ? new Date(overview.last_updated).toLocaleDateString("en-US", {
-                    weekday: "short",
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  }) + " • " + new Date(overview.last_updated).toLocaleTimeString("en-US", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }) + " PKT"
-                : "Mon, Oct 13, 2025 • 14:35 PKT"}
+              {schedule.dataSourceUnavailable
+                ? formatDataUnavailableLabel(overview?.last_updated ?? schedule.lastUpdated)
+                : !schedule.marketIsOpen
+                ? formatMarketClosedLabel(overview?.last_updated ?? schedule.lastUpdated)
+                : (overview?.last_updated ?? schedule.lastUpdated)
+                ? `Updated ${formatMarketTimestamp((overview?.last_updated ?? schedule.lastUpdated) as string)} PKT`
+                : "Connecting to market feed…"}
             </div>
             <div className="sidebar-psx-info">
-              <div className="psx-label">PSX Index</div>
+              <div className="psx-label">KSE-100 Index</div>
               <div className="psx-value">
-                {overview?.index?.value ? formatNumber(overview.index.value) : "123,456.78"}
+                {overview?.index?.value != null ? formatNumber(overview.index.value) : "—"}
               </div>
               <div className={`psx-change ${(overview?.index?.change ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                {(overview?.index?.change ?? 0) >= 0 ? "▲ +" : "▼ "}
-                {overview?.index?.change ? formatNumber(Math.abs(overview.index.change)) : "1,245.67"}
-                {overview?.index?.change_pct != null
-                  ? ` (${overview.index.change_pct >= 0 ? "+" : ""}${overview.index.change_pct.toFixed(2)}%)`
-                  : " (+1.02%)"}
+                {overview?.index?.change != null
+                  ? `${overview.index.change >= 0 ? "▲ +" : "▼ "}${formatNumber(Math.abs(overview.index.change))}${
+                      overview.index.change_pct != null
+                        ? ` (${overview.index.change_pct >= 0 ? "+" : ""}${overview.index.change_pct.toFixed(2)}%)`
+                        : ""
+                    }`
+                  : "—"}
               </div>
             </div>
             <div className="psx-badge-graphic">

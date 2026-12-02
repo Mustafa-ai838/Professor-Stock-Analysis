@@ -1,0 +1,28 @@
+name: Daily PSX Market & Keep-Alive Update
+
+on:
+  schedule:
+    # 12:15 UTC = 17:15 PKT daily (runs DB keep-alive ping 7 days/week + refreshes EOD closes/sector returns after PSX close)
+    - cron: "15 12 * * *"
+  workflow_dispatch:
+
+jobs:
+  daily-sync:
+    runs-on: ubuntu-latest
+    env:
+      LIVE_SITE_URL: ${{ vars.LIVE_SITE_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Trigger live Vercel daily cron & DB keep-alive
+        run: |
+          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis.vercel.app}"
+          if [ -n "$CRON_SECRET" ]; then
+            curl -fsS --retry 3 --retry-delay 5 -H "Authorization: Bearer ${CRON_SECRET}" "${BASE_URL}/api/cron/daily" | tee cron-result.json
+          else
+            curl -fsS --retry 3 --retry-delay 5 "${BASE_URL}/api/cron/daily" | tee cron-result.json
+          fi
+
+      - name: Verify /api/health
+        run: |
+          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis.vercel.app}"
+          curl -fsS --retry 3 --retry-delay 5 "${BASE_URL}/api/health" | tee health-result.json

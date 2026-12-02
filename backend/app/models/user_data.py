@@ -116,3 +116,27 @@ class ScreenerSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
     user: Mapped["User"] = relationship(back_populates="screener_settings")
+
+
+class MarketSnapshot(Base):
+    __tablename__ = "market_snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    snapshot_key: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    payload_json: Mapped[str] = mapped_column(Text)
+    as_of: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="PSX_LENS")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class SystemJobStatus(Base):
+    __tablename__ = "system_job_statuses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="ok")
+    last_success_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_run_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    as_of: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

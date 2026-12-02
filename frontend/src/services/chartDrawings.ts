@@ -31,9 +31,9 @@ export interface ChartDrawingDocument {
   updated_at: string | null;
 }
 
-const API_URL =
-  import.meta.env.VITE_API_URL ??
-  (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
+import { resolveApiBaseUrl } from "./api";
+
+const API_URL = resolveApiBaseUrl();
 
 async function request<T>(symbol: string, method: "GET" | "PUT", body?: ChartDrawingDocument) {
   const headers = new Headers({ "Content-Type": "application/json" });

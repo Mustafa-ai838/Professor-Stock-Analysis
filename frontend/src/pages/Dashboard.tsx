@@ -10,7 +10,14 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { formatCompact, formatNumber, LoadingState } from "../components/ui";
+import {
+  DataFreshness,
+  formatCompact,
+  formatDataUnavailableLabel,
+  formatMarketClosedLabel,
+  formatNumber,
+  LoadingState,
+} from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { api } from "../services/api";
 import type { BatchQuoteItem, MarketOverview, PricePoint, Stock } from "../types";
@@ -65,7 +72,7 @@ export function Dashboard() {
       try {
         const [mkt, hist, stk, nws] = await Promise.all([
           api.overview().catch(() => null),
-          api.history("HBL", "1D").catch(() => null),
+          api.history("KSE100", "1D").catch(() => null),
           api.stocks().catch(() => null),
           api.news().catch(() => null),
         ]);
@@ -91,7 +98,7 @@ export function Dashboard() {
   // Update history when timeframe changes
   useEffect(() => {
     let active = true;
-    api.history("HBL", timeframe === "ALL" ? "5Y" : timeframe)
+    api.history("KSE100", timeframe === "ALL" ? "5Y" : timeframe)
       .then((res) => {
         if (active && res.items) setHistory(res.items);
       })
@@ -122,51 +129,38 @@ export function Dashboard() {
     return list.slice(0, 5);
   }, [screenerStocks, screenerFilter]);
 
-  // Sector performance fallback data if overview has none
   const sectorList = useMemo(() => {
-    if (overview?.sectors && overview.sectors.length > 0) {
-      return overview.sectors.slice(0, 8);
-    }
-    return [
-      { name: "Commercial Banks", change_pct: 2.85 },
-      { name: "Cement Sector", change_pct: 2.12 },
-      { name: "Oil & Gas (E&P)", change_pct: 1.76 },
-      { name: "Fertilizer Sector", change_pct: 1.54 },
-      { name: "Power Generation", change_pct: 1.21 },
-      { name: "Textile Sector", change_pct: -0.42 },
-      { name: "Automobile", change_pct: -0.67 },
-      { name: "Pharma", change_pct: -0.73 },
-    ];
+    return overview?.sectors ? overview.sectors.slice(0, 8) : [];
   }, [overview]);
 
   if (loading && !overview) {
     return <LoadingState label="Loading Professor Stock Analysis Dashboard…" />;
   }
 
-  // Fallback defaults for visual fidelity if API is delayed
-  const indexVal = overview?.index?.value ?? 177873.87;
-  const indexChg = overview?.index?.change ?? 1245.67;
-  const indexChgPct = overview?.index?.change_pct ?? 0.75;
-  const isIndexPositive = indexChg >= 0;
+  const indexVal = overview?.index?.value ?? null;
+  const indexChg = overview?.index?.change ?? null;
+  const indexChgPct = overview?.index?.change_pct ?? null;
+  const isIndexPositive = (indexChg ?? 0) >= 0;
 
-  const topGainers = overview?.gainers?.slice(0, 5) ?? [
-    { symbol: "SNGP", price: 78.50, change_pct: 7.82 },
-    { symbol: "FFC", price: 320.75, change_pct: 6.21 },
-    { symbol: "PSO", price: 312.40, change_pct: 5.87 },
-    { symbol: "LUCK", price: 609.50, change_pct: 5.12 },
-    { symbol: "HBL", price: 142.30, change_pct: 4.95 },
-  ];
-
-  const topLosers = overview?.losers?.slice(0, 5) ?? [
-    { symbol: "MEBL", price: 161.20, change_pct: -3.21 },
-    { symbol: "TRG", price: 72.40, change_pct: -2.75 },
-    { symbol: "BAHL", price: 98.50, change_pct: -2.31 },
-    { symbol: "PIAA", price: 115.70, change_pct: -2.15 },
-    { symbol: "ATRL", price: 87.90, change_pct: -1.98 },
-  ];
+  const topGainers = overview?.gainers?.slice(0, 5) ?? [];
+  const topLosers = overview?.losers?.slice(0, 5) ?? [];
+  const statusLastUpdated = lastUpdatedAt ?? overview?.last_updated ?? schedule.lastUpdated;
+  const isDataUnavailable =
+    Boolean(refreshError) ||
+    Boolean(overview?.data_source_unavailable) ||
+    overview?.freshness_status === "UNAVAILABLE" ||
+    schedule.dataSourceUnavailable ||
+    !overview;
 
   return (
     <div className="dashboard-container">
+      <DataFreshness
+        source={overview?.data_source ?? "PSX_LENS"}
+        status={isDataUnavailable ? "UNAVAILABLE" : overview?.freshness_status ?? "LIVE"}
+        lastUpdated={statusLastUpdated}
+        marketStatus={overview?.market_status ?? schedule.marketStatus}
+      />
+
       {/* ========================================================
           ROW 1: TOP METRICS (4 CARDS: Index, Volume, Turnover, Cap)
          ======================================================== */}
@@ -181,10 +175,11 @@ export function Dashboard() {
           </div>
           <div className="metric-body-flex">
             <div>
-              <div className="metric-main-value">{formatNumber(indexVal)}</div>
+              <div className="metric-main-value">{indexVal != null ? formatNumber(indexVal) : "—"}</div>
               <div className={`metric-sub-change ${isIndexPositive ? "text-emerald-400" : "text-rose-400"}`}>
-                {isIndexPositive ? "▲ +" : "▼ "}
-                {formatNumber(Math.abs(indexChg))} ({isIndexPositive ? "+" : ""}{indexChgPct.toFixed(2)}%)
+                {indexChg != null && indexChgPct != null
+                  ? `${isIndexPositive ? "▲ +" : "▼ "}${formatNumber(Math.abs(indexChg))} (${isIndexPositive ? "+" : ""}${indexChgPct.toFixed(2)}%)`
+                  : "—"}
               </div>
             </div>
             <div className="mini-chart-wrap">
@@ -221,10 +216,10 @@ export function Dashboard() {
           <div className="metric-body-flex">
             <div>
               <div className="metric-main-value">
-                {overview?.market_volume ? formatCompact(overview.market_volume) : "412.5M"}
+                {overview?.market_volume != null ? formatCompact(overview.market_volume) : "—"}
               </div>
               <div className="metric-sub-change text-emerald-400">
-                ▲ +12.5%
+                {overview?.traded_symbols != null ? `${overview.traded_symbols} symbols` : "Real session volume"}
               </div>
             </div>
             <div className="mini-chart-wrap">
@@ -251,10 +246,10 @@ export function Dashboard() {
           <div className="metric-body-flex">
             <div>
               <div className="metric-main-value">
-                {overview?.market_value ? `${formatCompact(overview.market_value)}` : "28.7B"}
+                {overview?.market_value != null ? formatCompact(overview.market_value) : "—"}
               </div>
               <div className="metric-sub-change text-emerald-400">
-                ▲ +8.3%
+                {overview?.total_trades != null ? `${formatCompact(overview.total_trades)} trades` : "PSX session value"}
               </div>
             </div>
             <div className="mini-chart-wrap">
@@ -281,10 +276,12 @@ export function Dashboard() {
           <div className="metric-body-flex">
             <div>
               <div className="metric-main-value">
-                {overview?.market_cap ? `${formatCompact(overview.market_cap)}` : "14.2T"}
+                {overview?.market_cap != null ? formatCompact(overview.market_cap) : "—"}
               </div>
               <div className="metric-sub-change text-emerald-400">
-                ▲ +0.7%
+                {overview?.advances != null && overview?.declines != null
+                  ? `${overview.advances}↑ / ${overview.declines}↓`
+                  : "PSX breadth"}
               </div>
             </div>
             <div className="mini-chart-wrap flex items-center justify-end">
@@ -327,90 +324,67 @@ export function Dashboard() {
 
           <div className="chart-badge-callout">
             <span className="current-level-badge">
-              {formatNumber(indexVal)}
-              <span className="positive-text">▲ +{indexChgPct.toFixed(2)}%</span>
+              {indexVal != null ? formatNumber(indexVal) : "—"}
+              {indexChgPct != null && (
+                <span className={isIndexPositive ? "positive-text" : "text-rose-400"}>
+                  {isIndexPositive ? "▲ +" : "▼ "}{Math.abs(indexChgPct).toFixed(2)}%
+                </span>
+              )}
             </span>
           </div>
 
-          {/* Interactive SVG Candlestick Chart */}
+          {/* Interactive SVG Candlestick Chart (Real KSE-100 History Only) */}
           <div className="chart-canvas-container">
-            <svg className="candlestick-svg-view" viewBox="0 0 540 180" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="chartAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
+            {history.length > 1 ? (() => {
+              const points = history.slice(-40);
+              const count = points.length;
+              const plotWidth = 465;
+              const startX = 62;
+              const step = plotWidth / count;
+              const minP = Math.min(...points.map((p) => p.low));
+              const maxP = Math.max(...points.map((p) => p.high));
+              const rangeP = Math.max(1, maxP - minP);
+              const yLabels = [maxP, maxP - rangeP / 3, maxP - (2 * rangeP) / 3, minP];
+              const yCoords = [24, 69, 114, 159];
 
-              {/* Horizontal Price Grid Lines & Labels */}
-              <g className="grid-lines" stroke="#131e33" strokeDasharray="3 3">
-                <line x1="50" y1="20" x2="530" y2="20" />
-                <line x1="50" y1="65" x2="530" y2="65" />
-                <line x1="50" y1="110" x2="530" y2="110" />
-                <line x1="50" y1="155" x2="530" y2="155" />
-              </g>
-
-              {/* Price Axis Labels on Left */}
-              <text x="8" y="24" fill="#64748b" fontSize="10" fontFamily="sans-serif">124,000</text>
-              <text x="8" y="69" fill="#64748b" fontSize="10" fontFamily="sans-serif">123,000</text>
-              <text x="8" y="114" fill="#64748b" fontSize="10" fontFamily="sans-serif">122,000</text>
-              <text x="8" y="159" fill="#64748b" fontSize="10" fontFamily="sans-serif">121,000</text>
-
-              {/* Candlestick bars generated from history or sample progression */}
-              {(() => {
-                const points = history.length > 5 ? history.slice(-40) : [];
-                const count = points.length || 36;
-                const plotWidth = 470;
-                const startX = 55;
-                const step = plotWidth / count;
-                const minP = points.length ? Math.min(...points.map((p) => p.low)) : 121000;
-                const maxP = points.length ? Math.max(...points.map((p) => p.high)) : 124500;
-                const rangeP = Math.max(1, maxP - minP);
-
-                const candles = [];
-                for (let i = 0; i < count; i++) {
-                  const x = startX + i * step + step * 0.2;
-                  let open, high, low, close;
-                  if (points[i]) {
-                    open = points[i].open;
-                    high = points[i].high;
-                    low = points[i].low;
-                    close = points[i].close;
-                  } else {
-                    const base = 121500 + Math.sin(i / 4) * 800 + i * 55;
-                    open = base;
-                    close = base + (i % 2 === 0 ? 120 : -90);
-                    high = Math.max(open, close) + 80;
-                    low = Math.min(open, close) - 70;
-                  }
-                  const yHigh = 160 - ((high - minP) / rangeP) * 135;
-                  const yLow = 160 - ((low - minP) / rangeP) * 135;
-                  const yOpen = 160 - ((open - minP) / rangeP) * 135;
-                  const yClose = 160 - ((close - minP) / rangeP) * 135;
-                  const isBull = close >= open;
-                  const candleY = Math.min(yOpen, yClose);
-                  const candleH = Math.max(2, Math.abs(yClose - yOpen));
-                  const candleW = Math.max(3, step * 0.65);
-                  const color = isBull ? "#10b981" : "#ef4444";
-
-                  candles.push(
-                    <g key={i}>
-                      {/* Wick Line */}
-                      <line x1={x + candleW / 2} y1={yHigh} x2={x + candleW / 2} y2={yLow} stroke={color} strokeWidth="1" />
-                      {/* Body Rect */}
-                      <rect x={x} y={candleY} width={candleW} height={candleH} fill={color} rx="1" />
-                    </g>
-                  );
-                }
-                return candles;
-              })()}
-
-              {/* Time Axis Labels on Bottom */}
-              <text x="75" y="174" fill="#64748b" fontSize="10" fontFamily="sans-serif">09:30</text>
-              <text x="210" y="174" fill="#64748b" fontSize="10" fontFamily="sans-serif">11:00</text>
-              <text x="350" y="174" fill="#64748b" fontSize="10" fontFamily="sans-serif">12:30</text>
-              <text x="480" y="174" fill="#64748b" fontSize="10" fontFamily="sans-serif">15:00</text>
-            </svg>
+              return (
+                <svg className="candlestick-svg-view" viewBox="0 0 540 180" preserveAspectRatio="none">
+                  <g className="grid-lines" stroke="#131e33" strokeDasharray="3 3">
+                    <line x1="58" y1="20" x2="530" y2="20" />
+                    <line x1="58" y1="65" x2="530" y2="65" />
+                    <line x1="58" y1="110" x2="530" y2="110" />
+                    <line x1="58" y1="155" x2="530" y2="155" />
+                  </g>
+                  {yLabels.map((val, idx) => (
+                    <text key={idx} x="6" y={yCoords[idx]} fill="#64748b" fontSize="9.5" fontFamily="sans-serif">
+                      {Math.round(val).toLocaleString()}
+                    </text>
+                  ))}
+                  {points.map((pt, i) => {
+                    const x = startX + i * step + step * 0.2;
+                    const yHigh = 160 - ((pt.high - minP) / rangeP) * 135;
+                    const yLow = 160 - ((pt.low - minP) / rangeP) * 135;
+                    const yOpen = 160 - ((pt.open - minP) / rangeP) * 135;
+                    const yClose = 160 - ((pt.close - minP) / rangeP) * 135;
+                    const isBull = pt.close >= pt.open;
+                    const candleY = Math.min(yOpen, yClose);
+                    const candleH = Math.max(2, Math.abs(yClose - yOpen));
+                    const candleW = Math.max(3, step * 0.65);
+                    const color = isBull ? "#10b981" : "#ef4444";
+                    return (
+                      <g key={pt.timestamp ?? i}>
+                        <line x1={x + candleW / 2} y1={yHigh} x2={x + candleW / 2} y2={yLow} stroke={color} strokeWidth="1" />
+                        <rect x={x} y={candleY} width={candleW} height={candleH} fill={color} rx="1" />
+                      </g>
+                    );
+                  })}
+                </svg>
+              );
+            })() : (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "160px", color: "#94a3b8", fontSize: "13px" }}>
+                No real KSE-100 chart data available.
+              </div>
+            )}
           </div>
         </div>
 
@@ -530,10 +504,12 @@ export function Dashboard() {
             <div className="card-title-group">
               <Filter size={17} className="text-blue-400" />
               <h2 className="card-heading">Stock Screener</h2>
-              <span style={{ fontSize: "11px", color: refreshError ? "#f87171" : "#94a3b8", marginLeft: "6px" }}>
-                {refreshError
-                  ? refreshError
-                  : `Last updated: ${lastUpdatedAt ? formatTimeHHMM(lastUpdatedAt) : "--:--"} PKT${!schedule.marketIsOpen ? " · Closed" : ""}`}
+              <span style={{ fontSize: "11px", color: isDataUnavailable ? "#f87171" : "#94a3b8", marginLeft: "6px" }}>
+                {isDataUnavailable
+                  ? formatDataUnavailableLabel(statusLastUpdated)
+                  : !schedule.marketIsOpen
+                  ? formatMarketClosedLabel(statusLastUpdated)
+                  : `Last updated: ${statusLastUpdated ? formatTimeHHMM(statusLastUpdated) : "--:--"} PKT`}
               </span>
             </div>
             <Link to="/screener" className="view-all-link">View Screener →</Link>
@@ -584,10 +560,11 @@ export function Dashboard() {
               </thead>
               <tbody>
                 {displayedScreenerStocks.map((stock) => {
-                  const dRsi = (stock.rsi_daily ?? 68.2).toFixed(1);
-                  const wRsi = (stock.rsi_weekly ?? 72.1).toFixed(1);
-                  const mRsi = (stock.rsi_monthly ?? 75.4).toFixed(1);
-                  const divAmount = (stock.latest_dividend ?? stock.trailing_12m_dps ?? 12.0).toFixed(2);
+                  const dRsi = stock.rsi_daily != null ? stock.rsi_daily.toFixed(1) : "—";
+                  const wRsi = stock.rsi_weekly != null ? stock.rsi_weekly.toFixed(1) : "—";
+                  const mRsi = stock.rsi_monthly != null ? stock.rsi_monthly.toFixed(1) : "—";
+                  const rawDiv = stock.latest_dividend ?? stock.trailing_12m_dps;
+                  const divAmount = rawDiv != null ? rawDiv.toFixed(2) : "—";
                   const chgPct = stock.change_pct ?? 0;
                   const isPos = chgPct >= 0;
 
@@ -660,35 +637,15 @@ export function Dashboard() {
                         {item.headline}
                       </Link>
                       <div className="news-time-meta">
-                        {idx === 0 ? "2 hours ago" : idx === 1 ? "3 hours ago" : "4 hours ago"}
+                        {item.published_at ? new Date(item.published_at).toLocaleString("en-PK", { timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "short" }) : ""}
                       </div>
                     </div>
                   </div>
                 ))
               ) : (
-                <>
-                  <div className="news-headline-item">
-                    <span className="news-num">1.</span>
-                    <div>
-                      <Link to="/news" className="news-title-link">PSX kicks off new week with strong gains</Link>
-                      <div className="news-time-meta">2 hours ago</div>
-                    </div>
-                  </div>
-                  <div className="news-headline-item">
-                    <span className="news-num">2.</span>
-                    <div>
-                      <Link to="/news" className="news-title-link">Banking sector leads market rally</Link>
-                      <div className="news-time-meta">3 hours ago</div>
-                    </div>
-                  </div>
-                  <div className="news-headline-item">
-                    <span className="news-num">3.</span>
-                    <div>
-                      <Link to="/news" className="news-title-link">Fertilizer stocks see fresh buying</Link>
-                      <div className="news-time-meta">4 hours ago</div>
-                    </div>
-                  </div>
-                </>
+                <div style={{ color: "#94a3b8", fontSize: "13px", padding: "12px 0" }}>
+                  No PSX announcements available.
+                </div>
               )}
             </div>
           </div>

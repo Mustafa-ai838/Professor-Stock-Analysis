@@ -1,7 +1,7 @@
 import { AlertCircle, ArrowDownRight, ArrowUpRight, LoaderCircle, Search } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { PropsWithChildren, ReactNode } from "react";
-import { hasNoQuoteData } from "../hooks/usePolling";
+import { hasNoQuoteData, useMarketSchedule } from "../hooks/usePolling";
 import type { Stock } from "../types";
 
 export function formatMarketTimestamp(value: string) {
@@ -10,6 +10,18 @@ export function formatMarketTimestamp(value: string) {
     timeStyle: "short",
     timeZone: "Asia/Karachi",
   }).format(new Date(value));
+}
+
+export function formatMarketClosedLabel(lastUpdated?: string | null) {
+  return lastUpdated
+    ? `Market closed · prices as of ${formatMarketTimestamp(lastUpdated)} PKT`
+    : "Market closed · prices from latest close";
+}
+
+export function formatDataUnavailableLabel(lastUpdated?: string | null) {
+  return lastUpdated
+    ? `Data source unavailable · last updated ${formatMarketTimestamp(lastUpdated)} PKT`
+    : "Data source unavailable · timestamp unavailable";
 }
 
 export function formatMarketDate(value: string, options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" }) {
@@ -31,24 +43,50 @@ export function DataFreshness({
   lastUpdated?: string | null;
   marketStatus?: string | null;
 }) {
+  const schedule = useMarketSchedule();
   const freshness = status ?? (source === "DEMO" ? "DEMO" : "DATA UNAVAILABLE");
+  const sourceLabel = source === "PSX_LENS" ? "PSX Lens" : source;
+  const isSourceDown =
+    freshness === "UNAVAILABLE" ||
+    freshness === "DATA UNAVAILABLE" ||
+    freshness === "STALE" ||
+    source === "UNAVAILABLE" ||
+    schedule.dataSourceUnavailable;
+  const isMarketClosed = marketStatus === "MARKET CLOSED" || !schedule.marketIsOpen;
+  const resolvedTimestamp = lastUpdated ?? schedule.lastUpdated;
+
+  if (isSourceDown) {
+    return (
+      <div className="notice-banner stale">
+        <span className="notice-dot" />
+        <span><b>{formatDataUnavailableLabel(resolvedTimestamp)}</b>{source && source !== "UNAVAILABLE" ? ` · Source: ${sourceLabel}` : ""}</span>
+        <time>{resolvedTimestamp ? "Showing last saved real prices" : "Waiting for source"}</time>
+      </div>
+    );
+  }
+
+  if (isMarketClosed && source !== "DEMO") {
+    return (
+      <div className="notice-banner">
+        <span className="notice-dot" />
+        <span><b>{formatMarketClosedLabel(resolvedTimestamp)}</b>{source ? ` · Source: ${sourceLabel}` : ""}</span>
+        <time>{resolvedTimestamp ? `${formatMarketTimestamp(resolvedTimestamp)} PKT` : "Latest session close"}</time>
+      </div>
+    );
+  }
+
   const labels: Record<string, string> = {
     LIVE: "LIVE",
     DELAYED: "DELAYED",
-    STALE: "STALE",
-    "MARKET CLOSED": "MARKET CLOSED",
-    "DATA UNAVAILABLE": "DATA UNAVAILABLE",
-    UNAVAILABLE: "DATA UNAVAILABLE",
     FRESH: "FRESH",
     DEMO: "DEMO DATA",
   };
-  const sourceLabel = source === "PSX_LENS" ? "PSX Lens" : source;
-  const label = labels[freshness] ?? "DATA UNAVAILABLE";
+  const label = labels[freshness] ?? "LIVE";
   return (
-    <div className={`notice-banner ${freshness === "STALE" ? "stale" : ""}`}>
+    <div className="notice-banner">
       <span className="notice-dot" />
       <span><b>{label}</b>{source && ` · Source: ${sourceLabel}`}{marketStatus && ` · ${marketStatus}`}</span>
-      <time>{lastUpdated ? `Last updated ${formatMarketTimestamp(lastUpdated)} PKT` : "Source timestamp unavailable"}</time>
+      <time>{resolvedTimestamp ? `Last updated ${formatMarketTimestamp(resolvedTimestamp)} PKT` : "Live session"}</time>
     </div>
   );
 }

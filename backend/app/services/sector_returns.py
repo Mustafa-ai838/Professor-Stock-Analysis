@@ -462,28 +462,76 @@ def compute_sector_returns(
     }
 
 
-def get_sector_returns_payload(provider: Any = None, ttl_seconds: float = 120.0) -> dict[str, Any]:
+def _extract_bundle_overlay(bundle: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+    live_quotes: dict[str, dict[str, Any]] = {}
+    live_kse100: dict[str, Any] | None = None
+
+    raw_as_of = str(bundle.get("last_updated") or bundle.get("checked_at") or "")[:10]
+    fallback_dt = raw_as_of if len(raw_as_of) == 10 else date.today().strftime("%Y-%m-%d")
+
+    stocks_data = bundle.get("stocks")
+    rows_iter: list[dict[str, Any]] = []
+    if isinstance(stocks_data, list):
+        rows_iter = [r for r in stocks_data if isinstance(r, dict)]
+    elif isinstance(stocks_data, dict):
+        for sym, row in stocks_data.items():
+            if isinstance(row, dict):
+                rows_iter.append({"symbol": sym, **row})
+
+    for row in rows_iter:
+        sym = str(row.get("symbol") or "").strip().upper()
+        price = row.get("price")
+        if not sym or not isinstance(price, (int, float)) or price <= 0:
+            continue
+        dt_raw = str(row.get("last_traded") or row.get("date") or row.get("updated_at") or fallback_dt)[:10]
+        dt_clean = dt_raw if len(dt_raw) == 10 and dt_raw[4] == "-" else fallback_dt
+        live_quotes[sym] = {"price": float(price), "date": dt_clean}
+
+    k = bundle.get("kse100")
+    if isinstance(k, dict) and isinstance(k.get("value"), (int, float)) and k["value"] > 0:
+        k_dt = str(k.get("as_of") or fallback_dt)[:10]
+        live_kse100 = {"value": float(k["value"]), "date": k_dt if len(k_dt) == 10 else fallback_dt}
+    else:
+        indices = bundle.get("board", {}).get("indices") if isinstance(bundle.get("board"), dict) else None
+        if isinstance(indices, list):
+            for idx in indices:
+                if isinstance(idx, dict) and idx.get("index_id") == "KSE100" and isinstance(idx.get("value"), (int, float)) and idx["value"] > 0:
+                    k_dt = str(idx.get("ts") or fallback_dt)[:10]
+                    live_kse100 = {"value": float(idx["value"]), "date": k_dt if len(k_dt) == 10 else fallback_dt}
+                    break
+
+    return live_quotes, live_kse100
+
+
+def get_sector_returns_payload(
+    provider: Any = None,
+    ttl_seconds: float = 120.0,
+    db_overlay: dict[str, Any] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Cached accessor merging latest live PSX Lens prices onto the verified EOD dataset."""
     global _RESULT_CACHE
     now = time.monotonic()
-    if _RESULT_CACHE is not None and (now - _RESULT_CACHE[0]) < ttl_seconds:
+    if not force_refresh and _RESULT_CACHE is not None and (now - _RESULT_CACHE[0]) < ttl_seconds:
         return _RESULT_CACHE[1]
 
     live_quotes: dict[str, dict[str, Any]] = {}
     live_kse100: dict[str, Any] | None = None
+    if isinstance(db_overlay, dict):
+        if isinstance(db_overlay.get("quotes"), dict):
+            live_quotes.update(db_overlay["quotes"])
+        if isinstance(db_overlay.get("kse100"), dict):
+            live_kse100 = db_overlay["kse100"]
+
     if provider is not None:
         try:
             bundle = provider._market_bundle()
             if isinstance(bundle, dict):
-                as_of_dt = str(bundle.get("last_updated") or "")[:10]
-                if not as_of_dt:
-                    as_of_dt = datetime.now().strftime("%Y-%m-%d")
-                for sym, row in (bundle.get("stocks") or {}).items():
-                    if row and row.get("price"):
-                        live_quotes[sym] = {"price": float(row["price"]), "date": str(row.get("date") or as_of_dt)[:10]}
-                k = bundle.get("kse100")
-                if isinstance(k, dict) and k.get("value"):
-                    live_kse100 = {"value": float(k["value"]), "date": str(k.get("as_of") or as_of_dt)[:10]}
+                q_overlay, k_overlay = _extract_bundle_overlay(bundle)
+                if q_overlay:
+                    live_quotes.update(q_overlay)
+                if k_overlay:
+                    live_kse100 = k_overlay
         except Exception:
             pass
 

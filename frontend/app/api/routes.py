@@ -1,10 +1,13 @@
 import json
+import os
 import secrets
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
@@ -19,12 +22,14 @@ from ..models import (
     ScreenerSetting,
     Sector,
     Stock,
+    StockNote,
     User,
     UserPreference,
     WatchlistGroup,
     WatchlistGroupItem,
     WatchlistStock,
 )
+from ..models.chart_drawing import ChartDrawingDocument
 from ..schemas import (
     AuthInput,
     FavoriteSectorInput,
@@ -54,8 +59,23 @@ from ..services.intraday_collector import (
 )
 from ..services.cache import market_data_cache
 from ..services.config import market_data_config
-from ..services.provider_errors import DataUnavailable, ProviderNotFound
-from ..services.sector_returns import get_sector_returns_payload
+from ..services.market_state import (
+    JOB_DAILY_UPDATE,
+    JOB_DB_KEEPALIVE,
+    JOB_LIVE_PRICE,
+    SNAPSHOT_OVERVIEW,
+    SNAPSHOT_QUOTES,
+    SNAPSHOT_SECTOR_RETURNS_LIVE,
+    SNAPSHOT_STOCKS,
+    get_job_statuses,
+    load_market_snapshot,
+    mark_unavailable_fallback,
+    record_job_status,
+    save_market_snapshot,
+    utc_now_iso,
+)
+from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
+from ..services.sector_returns import _extract_bundle_overlay, get_sector_returns_payload
 from ..services.user_settings import (
     CURRENT_SETTINGS_VERSION,
     DEFAULT_APP_SETTINGS,
@@ -203,35 +223,121 @@ def _no_store(response: Response) -> None:
     response.headers["Pragma"] = "no-cache"
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 def health(response: Response, db: Session = Depends(get_db)):
     _no_store(response)
-    db.execute(select(1))
+    db_ok = True
+    db_error: str | None = None
+    try:
+        db.execute(select(1))
+    except Exception as error:
+        db_ok = False
+        db_error = str(error)[:240]
+
     market_hours = market_data_config.market_hours_dict()
+    job_statuses = get_job_statuses(db) if db_ok else {}
+    last_daily = job_statuses.get(JOB_DAILY_UPDATE, {})
+    last_price = job_statuses.get(JOB_LIVE_PRICE, {})
+    last_keepalive = job_statuses.get(JOB_DB_KEEPALIVE, {})
+
+    if not db_ok:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "site": {"status": "ok"},
+                "database": {"status": "error", "detail": db_error, "backend": storage_backend_label(), "persistent": not is_ephemeral_storage()},
+                "data_source_health": {"status": "unknown", "source": provider.source},
+                "data_source": provider.source,
+                "market_hours": market_hours,
+                "storage_backend": storage_backend_label(),
+                "storage_persistent": not is_ephemeral_storage(),
+            },
+        )
+
     if _uses_psx_lens():
-        status = provider.health_status()
-        return {
-            "status": "ok",
-            "data_source": provider.source,
-            "market_data_status": status["data_status"],
-            "market_status": status["market_status"],
-            "market_is_open": bool(status.get("market_is_open")),
-            "market_hours": market_hours,
-            "last_updated": status["last_updated"],
-            "checked_at": status.get("checked_at"),
-            "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
-            "storage_backend": storage_backend_label(),
-            "storage_persistent": not is_ephemeral_storage(),
-        }
+        try:
+            status = provider.health_status()
+            data_ok = status.get("data_status") != "DATA UNAVAILABLE"
+            payload = {
+                "status": "ok" if data_ok else "degraded",
+                "site": {"status": "ok"},
+                "database": {"status": "ok", "backend": storage_backend_label(), "persistent": not is_ephemeral_storage()},
+                "data_source_health": {
+                    "status": "ok" if data_ok else "unavailable",
+                    "source": provider.source,
+                    "detail": status.get("data_status"),
+                },
+                "data_source_unavailable": not data_ok,
+                "data_source": provider.source,
+                "market_data_status": status["data_status"],
+                "market_status": status["market_status"],
+                "market_is_open": bool(status.get("market_is_open")),
+                "market_hours": market_hours,
+                "last_updated": status["last_updated"],
+                "checked_at": status.get("checked_at"),
+                "last_price_update": last_price.get("last_success_at") or status["last_updated"],
+                "last_daily_update": last_daily.get("last_success_at") or last_daily.get("as_of"),
+                "last_daily_as_of": last_daily.get("as_of"),
+                "last_db_keepalive": last_keepalive.get("last_success_at"),
+                "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
+                "storage_backend": storage_backend_label(),
+                "storage_persistent": not is_ephemeral_storage(),
+            }
+            return payload
+        except (DataUnavailable, ProviderUnavailable, Exception) as error:
+            is_open = market_data_config.is_market_open_now()
+            saved_overview = load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+            saved_quotes = load_market_snapshot(db, SNAPSHOT_QUOTES)
+            fallback_updated = (
+                (saved_quotes or {}).get("last_updated")
+                or (saved_overview or {}).get("last_updated")
+                or last_price.get("as_of")
+            )
+            return {
+                "status": "degraded",
+                "site": {"status": "ok"},
+                "database": {"status": "ok", "backend": storage_backend_label(), "persistent": not is_ephemeral_storage()},
+                "data_source_health": {
+                    "status": "unavailable",
+                    "source": provider.source,
+                    "detail": str(error)[:240],
+                },
+                "data_source_unavailable": True,
+                "data_source": provider.source,
+                "market_data_status": "DATA UNAVAILABLE",
+                "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+                "market_is_open": is_open,
+                "market_hours": market_hours,
+                "last_updated": fallback_updated,
+                "checked_at": utc_now_iso(),
+                "last_price_update": last_price.get("last_success_at") or fallback_updated,
+                "last_daily_update": last_daily.get("last_success_at") or last_daily.get("as_of"),
+                "last_daily_as_of": last_daily.get("as_of"),
+                "last_db_keepalive": last_keepalive.get("last_success_at"),
+                "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
+                "storage_backend": storage_backend_label(),
+                "storage_persistent": not is_ephemeral_storage(),
+            }
+
     latest_update = db.scalar(select(func.max(Stock.updated_at)))
     is_open = market_data_config.is_market_open_now()
+    last_updated_iso = _utc_iso(latest_update) if latest_update is not None else None
     return {
         "status": "ok",
+        "site": {"status": "ok"},
+        "database": {"status": "ok", "backend": storage_backend_label(), "persistent": not is_ephemeral_storage()},
+        "data_source_health": {"status": "ok", "source": provider.source},
+        "data_source_unavailable": False,
         "data_source": provider.source,
         "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
         "market_is_open": is_open,
         "market_hours": market_hours,
-        "last_updated": _utc_iso(latest_update) if latest_update is not None else None,
+        "last_updated": last_updated_iso,
+        "last_price_update": last_price.get("last_success_at") or last_updated_iso,
+        "last_daily_update": last_daily.get("last_success_at") or last_updated_iso,
+        "last_daily_as_of": last_daily.get("as_of"),
+        "last_db_keepalive": last_keepalive.get("last_success_at"),
         "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
         "storage_backend": storage_backend_label(),
         "storage_persistent": not is_ephemeral_storage(),
@@ -286,13 +392,89 @@ def current_user(
     return {"id": user.id, "email": user.email, "is_demo": user.id == DEMO_USER_ID}
 
 
+def _fallback_stock_detail_from_snapshots(db: Session, normalized_symbol: str) -> dict | None:
+    overview = load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+    quotes = load_market_snapshot(db, SNAPSHOT_QUOTES)
+    last_updated = (quotes or {}).get("last_updated") or (overview or {}).get("last_updated")
+    if normalized_symbol in {"KSE100", "KSE-100"} and isinstance(overview, dict):
+        idx = overview.get("index")
+        if isinstance(idx, dict) and idx.get("value"):
+            return {
+                "symbol": "KSE100",
+                "name": idx.get("name") or "KSE-100 Index",
+                "sector": "Market Index",
+                "price": idx["value"],
+                "change": idx.get("change"),
+                "change_pct": idx.get("change_pct") or 0.0,
+                "volume": overview.get("market_volume"),
+                "market_cap": overview.get("market_cap"),
+                "dividend_yield": None,
+                "pe_ratio": None,
+                "high_52w": None,
+                "low_52w": None,
+                "open": idx["value"],
+                "high": idx["value"],
+                "low": idx["value"],
+                "previous_close": None,
+                "rsi": None,
+                "sma20": None,
+                "updated_at": last_updated,
+                "data_source": provider.source,
+                "freshness_status": "UNAVAILABLE",
+                "data_source_unavailable": True,
+                "cache_status": "DB_FALLBACK",
+                "market_status": "MARKET OPEN" if market_data_config.is_market_open_now() else "MARKET CLOSED",
+            }
+    base_row: dict | None = None
+    if isinstance(overview, dict):
+        for item in overview.get("stocks", []):
+            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == normalized_symbol:
+                base_row = dict(item)
+                break
+    if base_row is None and isinstance(quotes, dict):
+        for item in quotes.get("items", []):
+            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == normalized_symbol:
+                base_row = dict(item)
+                break
+    if base_row is None:
+        return None
+    base_row.setdefault("name", normalized_symbol)
+    base_row.setdefault("sector", "Unknown")
+    base_row.setdefault("open", base_row.get("price"))
+    base_row.setdefault("high", base_row.get("price"))
+    base_row.setdefault("low", base_row.get("price"))
+    base_row.setdefault("previous_close", None)
+    base_row.setdefault("rsi", None)
+    base_row.setdefault("sma20", None)
+    base_row.setdefault("updated_at", last_updated)
+    base_row["data_source"] = provider.source
+    base_row["freshness_status"] = "UNAVAILABLE"
+    base_row["data_source_unavailable"] = True
+    base_row["cache_status"] = "DB_FALLBACK"
+    base_row["market_status"] = "MARKET OPEN" if market_data_config.is_market_open_now() else "MARKET CLOSED"
+    return base_row
+
+
 @router.get("/market/overview")
 def market_overview(response: Response, db: Session = Depends(get_db)):
     _no_store(response)
     if _uses_psx_lens():
         try:
-            return provider.market_overview()
-        except DataUnavailable as error:
+            payload = provider.market_overview()
+            save_market_snapshot(
+                db,
+                SNAPSHOT_OVERVIEW,
+                payload,
+                as_of=payload.get("last_updated"),
+                source=provider.source,
+                record_price_job=True,
+            )
+            return payload
+        except (DataUnavailable, ProviderUnavailable) as error:
+            record_job_status(db, JOB_LIVE_PRICE, status="degraded", success=False, detail=str(error))
+            fallback = load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+            if fallback is not None:
+                return mark_unavailable_fallback(fallback, reason=str(error))
             raise HTTPException(status_code=503, detail=str(error)) from error
 
     def load_overview():
@@ -330,6 +512,15 @@ def batch_quotes(
     if _uses_psx_lens():
         try:
             payload = provider.batch_quotes(requested or None)
+            if not requested:
+                save_market_snapshot(
+                    db,
+                    SNAPSHOT_QUOTES,
+                    payload,
+                    as_of=payload.get("last_updated"),
+                    source=provider.source,
+                    record_price_job=True,
+                )
             if market_data_config.is_market_open_now():
                 live_items = [
                     item for item in payload.get("items", [])
@@ -341,7 +532,32 @@ def batch_quotes(
                     except Exception:
                         pass
             return payload
-        except DataUnavailable as error:
+        except (DataUnavailable, ProviderUnavailable) as error:
+            record_job_status(db, JOB_LIVE_PRICE, status="degraded", success=False, detail=str(error))
+            fallback = load_market_snapshot(db, SNAPSHOT_QUOTES) or load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+            if fallback is not None:
+                raw_items = fallback.get("items") if isinstance(fallback.get("items"), list) else fallback.get("stocks", [])
+                by_sym = {
+                    str(it.get("symbol", "")).upper(): {**it, "freshness_status": "UNAVAILABLE"}
+                    for it in raw_items
+                    if isinstance(it, dict) and it.get("symbol")
+                }
+                items = [by_sym[s] for s in requested if s in by_sym] if requested else list(by_sym.values())
+                missing = [s for s in requested if s not in by_sym] if requested else []
+                is_open = market_data_config.is_market_open_now()
+                return {
+                    "items": items,
+                    "missing_symbols": missing,
+                    "total_catalog": len(requested) if requested else len(items),
+                    "data_source": provider.source,
+                    "market_status": "MARKET OPEN" if is_open else "MARKET CLOSED",
+                    "market_is_open": is_open,
+                    "last_updated": fallback.get("last_updated"),
+                    "checked_at": utc_now_iso(),
+                    "freshness_status": "UNAVAILABLE",
+                    "data_source_unavailable": True,
+                    "cache_status": "DB_FALLBACK",
+                }
             raise HTTPException(status_code=503, detail=str(error)) from error
 
     statement = select(Stock).options(joinedload(Stock.sector)).order_by(Stock.symbol)
@@ -376,8 +592,35 @@ def list_stocks(
     search_term = (q or query).strip().casefold()
     if _uses_psx_lens():
         try:
-            return provider.stocks(search_term, sector, limit)
-        except DataUnavailable as error:
+            payload = provider.stocks(search_term, sector, limit)
+            if not search_term and (not sector or sector == "All Sectors"):
+                save_market_snapshot(
+                    db,
+                    SNAPSHOT_STOCKS,
+                    payload,
+                    as_of=payload.get("last_updated"),
+                    source=provider.source,
+                )
+            return payload
+        except (DataUnavailable, ProviderUnavailable) as error:
+            fallback = load_market_snapshot(db, SNAPSHOT_STOCKS) or load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+            if fallback is not None:
+                raw_items = fallback.get("items") if isinstance(fallback.get("items"), list) else fallback.get("stocks", [])
+                filtered = [
+                    {**item, "freshness_status": "UNAVAILABLE"}
+                    for item in raw_items
+                    if isinstance(item, dict)
+                    and (not search_term or search_term in str(item.get("symbol", "")).casefold() or search_term in str(item.get("name", "")).casefold())
+                    and (not sector or sector == "All Sectors" or sector.casefold() == str(item.get("sector", "")).casefold())
+                ]
+                return {
+                    "items": filtered[:limit],
+                    "data_source": provider.source,
+                    "last_updated": fallback.get("last_updated"),
+                    "freshness_status": "UNAVAILABLE",
+                    "data_source_unavailable": True,
+                    "cache_status": "DB_FALLBACK",
+                }
             raise HTTPException(status_code=503, detail=str(error)) from error
 
     def load_stocks():
@@ -406,7 +649,10 @@ def stock_detail(symbol: str, response: Response, db: Session = Depends(get_db))
             return provider.stock_detail(normalized_symbol)
         except ProviderNotFound as error:
             raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
-        except DataUnavailable as error:
+        except (DataUnavailable, ProviderUnavailable) as error:
+            fallback = _fallback_stock_detail_from_snapshots(db, normalized_symbol)
+            if fallback is not None:
+                return fallback
             raise HTTPException(status_code=503, detail=str(error)) from error
 
     def load_detail():
@@ -620,9 +866,11 @@ def sectors(period: str = "1D", db: Session = Depends(get_db)):
 
 
 @router.get("/sector-returns")
-def sector_returns():
+def sector_returns(response: Response, db: Session = Depends(get_db)):
+    _no_store(response)
     active_provider = provider if _uses_psx_lens() else None
-    return get_sector_returns_payload(provider=active_provider)
+    db_overlay = load_market_snapshot(db, SNAPSHOT_SECTOR_RETURNS_LIVE)
+    return get_sector_returns_payload(provider=active_provider, db_overlay=db_overlay)
 
 
 @router.get("/screener")
@@ -953,8 +1201,45 @@ def get_watchlist(
         entry_symbols = [entry.stock.symbol.upper() for entry in entries]
         try:
             quotes_resp = provider.batch_quotes(entry_symbols)
-        except DataUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+        except (DataUnavailable, ProviderUnavailable) as error:
+            record_job_status(db, JOB_LIVE_PRICE, status="degraded", success=False, detail=str(error))
+            fallback = load_market_snapshot(db, SNAPSHOT_QUOTES) or load_market_snapshot(db, SNAPSHOT_OVERVIEW)
+            raw_items = (
+                fallback.get("items")
+                if isinstance(fallback, dict) and isinstance(fallback.get("items"), list)
+                else (fallback.get("stocks", []) if isinstance(fallback, dict) else [])
+            )
+            by_fb = {
+                str(it.get("symbol", "")).upper(): it
+                for it in raw_items
+                if isinstance(it, dict) and it.get("symbol")
+            }
+            if not by_fb and not any(entry.stock.price for entry in entries):
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            items = []
+            for entry in entries:
+                symbol = entry.stock.symbol.upper()
+                base_row = _stock_dict(entry.stock)
+                fb_row = by_fb.get(symbol)
+                merged = {**base_row, **(fb_row or {})}
+                items.append({
+                    **merged,
+                    "name": entry.stock.name or symbol,
+                    "sector": entry.stock.sector.name if entry.stock.sector else "Unknown",
+                    "freshness_status": "UNAVAILABLE",
+                    "data_source_unavailable": True,
+                    "is_favorite": bool(entry.is_favorite),
+                })
+            return {
+                "items": items,
+                "unavailable_symbols": [e.stock.symbol.upper() for e in entries],
+                "data_source": provider.source,
+                "account": user.email,
+                "last_updated": (fallback or {}).get("last_updated"),
+                "freshness_status": "UNAVAILABLE",
+                "data_source_unavailable": True,
+                "cache_status": "DB_FALLBACK",
+            }
 
         by_symbol = {item["symbol"].upper(): item for item in quotes_resp.get("items", [])}
         items = []
@@ -1721,6 +2006,74 @@ def delete_price_alert(
     return {"message": "Price alert deleted."}
 
 
+class ChartDrawingDocumentInput(BaseModel):
+    drawings: list[dict[str, Any]] = Field(max_length=500)
+    hidden: bool = False
+
+
+@router.get("/chart/drawings/{symbol}")
+def get_chart_drawings(
+    symbol: str,
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    row = db.scalar(
+        select(ChartDrawingDocument).where(
+            ChartDrawingDocument.user_id == user.id,
+            ChartDrawingDocument.symbol == normalized,
+        )
+    )
+    if row is None:
+        return {"symbol": normalized, "drawings": [], "hidden": False, "updated_at": None}
+    try:
+        document = json.loads(row.document_json)
+    except json.JSONDecodeError as error:
+        raise HTTPException(status_code=500, detail="Saved chart drawings are invalid.") from error
+    return {"symbol": normalized, **document, "updated_at": _utc_iso(row.updated_at)}
+
+
+@router.put("/chart/drawings/{symbol}")
+def save_chart_drawings(
+    symbol: str,
+    payload: ChartDrawingDocumentInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    document_json = json.dumps(payload.model_dump(), separators=(",", ":"), allow_nan=False)
+    if len(document_json) > 2_000_000:
+        raise HTTPException(status_code=413, detail="Chart drawings exceed the 2 MB limit.")
+    row = db.scalar(
+        select(ChartDrawingDocument).where(
+            ChartDrawingDocument.user_id == user.id,
+            ChartDrawingDocument.symbol == normalized,
+        )
+    )
+    if row is None:
+        row = ChartDrawingDocument(
+            user_id=user.id,
+            symbol=normalized,
+            document_json=document_json,
+        )
+        db.add(row)
+    else:
+        row.document_json = document_json
+        row.updated_at = utc_now()
+    db.commit()
+    db.refresh(row)
+    return {
+        "symbol": normalized,
+        "drawings": payload.drawings,
+        "hidden": payload.hidden,
+        "updated_at": _utc_iso(row.updated_at),
+    }
+
+
 @router.get("/user/export")
 def export_user_data(
     response: Response,
@@ -1935,6 +2288,199 @@ def news(symbol: str | None = None):
             {"id": 3, "headline": "Energy market briefing — demo headline", "summary": "Illustrative news content only; this is not a current market report.", "published_at": published, "source": "DEMO"},
         ],
         "data_source": provider.source,
+    }
+
+
+class StockNoteInput(BaseModel):
+    text: str = Field(default="", max_length=100_000)
+
+
+@router.get("/stock-notes/{symbol}")
+def get_stock_note(
+    symbol: str,
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    row = db.scalar(
+        select(StockNote).where(StockNote.user_id == user.id, StockNote.symbol == normalized)
+    )
+    if row is None:
+        return {"symbol": normalized, "text": "", "updated_at": None}
+    return {
+        "symbol": normalized,
+        "text": row.text or "",
+        "updated_at": _utc_iso(row.updated_at),
+    }
+
+
+@router.put("/stock-notes/{symbol}")
+def save_stock_note(
+    symbol: str,
+    payload: StockNoteInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    normalized = symbol.strip().upper()
+    row = db.scalar(
+        select(StockNote).where(StockNote.user_id == user.id, StockNote.symbol == normalized)
+    )
+    if row is None:
+        row = StockNote(user_id=user.id, symbol=normalized, text=payload.text)
+        db.add(row)
+    else:
+        row.text = payload.text
+        row.updated_at = utc_now()
+    db.commit()
+    db.refresh(row)
+    return {
+        "symbol": normalized,
+        "text": row.text or "",
+        "updated_at": _utc_iso(row.updated_at),
+        "message": "Note saved.",
+    }
+
+
+@router.api_route("/cron/daily", methods=["GET", "POST"])
+def cron_daily_update(
+    response: Response,
+    authorization: str | None = Header(default=None),
+    secret: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Scheduled daily cloud job: DB keep-alive, daily close snapshot, and sector returns/kings refresh."""
+    _no_store(response)
+    configured_secret = (os.getenv("CRON_SECRET") or "").strip()
+    if configured_secret:
+        token = (authorization or "").replace("Bearer ", "").strip() or (secret or "").strip()
+        if not secrets.compare_digest(token, configured_secret):
+            raise HTTPException(status_code=401, detail="Invalid cron authorization.")
+
+    db.execute(select(1))
+    keepalive_ts = utc_now_iso()
+    record_job_status(
+        db,
+        JOB_DB_KEEPALIVE,
+        status="ok",
+        success=True,
+        as_of=keepalive_ts[:10],
+        detail="Scheduled DB keep-alive query completed",
+    )
+
+    if not _uses_psx_lens():
+        sr_payload = get_sector_returns_payload(provider=None, force_refresh=True)
+        record_job_status(
+            db,
+            JOB_DAILY_UPDATE,
+            status="ok",
+            success=True,
+            as_of=sr_payload.get("as_of"),
+            detail="Demo daily update completed",
+        )
+        return {
+            "status": "ok",
+            "data_source": provider.source,
+            "database_keepalive_at": keepalive_ts,
+            "daily_update_at": utc_now_iso(),
+            "as_of": sr_payload.get("as_of"),
+            "sector_returns_as_of": sr_payload.get("as_of"),
+            "stocks_updated": 0,
+        }
+
+    errors: list[str] = []
+    stocks_updated = 0
+    latest_as_of: str | None = None
+
+    try:
+        overview_payload = provider.market_overview()
+        latest_as_of = overview_payload.get("last_updated")
+        save_market_snapshot(
+            db,
+            SNAPSHOT_OVERVIEW,
+            overview_payload,
+            as_of=latest_as_of,
+            source=provider.source,
+            record_price_job=True,
+        )
+    except Exception as err:
+        errors.append(f"overview: {err}")
+
+    try:
+        quotes_payload = provider.batch_quotes(None)
+        stocks_updated = len(quotes_payload.get("items") or [])
+        latest_as_of = latest_as_of or quotes_payload.get("last_updated")
+        save_market_snapshot(
+            db,
+            SNAPSHOT_QUOTES,
+            quotes_payload,
+            as_of=quotes_payload.get("last_updated"),
+            source=provider.source,
+            record_price_job=True,
+        )
+    except Exception as err:
+        errors.append(f"quotes: {err}")
+
+    try:
+        catalog_payload = provider.stocks("", None, 1000)
+        save_market_snapshot(
+            db,
+            SNAPSHOT_STOCKS,
+            catalog_payload,
+            as_of=catalog_payload.get("last_updated"),
+            source=provider.source,
+        )
+    except Exception as err:
+        errors.append(f"stocks: {err}")
+
+    overlay_doc: dict[str, Any] | None = load_market_snapshot(db, SNAPSHOT_SECTOR_RETURNS_LIVE)
+    try:
+        bundle = provider._market_bundle()
+        if isinstance(bundle, dict):
+            live_q, live_k = _extract_bundle_overlay(bundle)
+            if live_q or live_k:
+                overlay_doc = {
+                    "quotes": live_q,
+                    "kse100": live_k,
+                    "as_of": (bundle.get("last_updated") or latest_as_of or keepalive_ts)[:10],
+                }
+                save_market_snapshot(
+                    db,
+                    SNAPSHOT_SECTOR_RETURNS_LIVE,
+                    overlay_doc,
+                    as_of=overlay_doc["as_of"],
+                    source=provider.source,
+                )
+    except Exception as err:
+        errors.append(f"bundle: {err}")
+
+    sr_payload = get_sector_returns_payload(
+        provider=provider,
+        db_overlay=overlay_doc,
+        force_refresh=True,
+    )
+    sr_as_of = sr_payload.get("as_of")
+    job_ok = len(errors) == 0 or stocks_updated > 0
+    record_job_status(
+        db,
+        JOB_DAILY_UPDATE,
+        status="ok" if not errors else ("degraded" if stocks_updated > 0 else "error"),
+        success=job_ok,
+        as_of=sr_as_of or (latest_as_of[:10] if isinstance(latest_as_of, str) else None),
+        detail="Daily EOD & sector returns refresh completed" if not errors else "; ".join(errors)[:450],
+    )
+    return {
+        "status": "ok" if not errors else "degraded",
+        "data_source": provider.source,
+        "database_keepalive_at": keepalive_ts,
+        "daily_update_at": utc_now_iso(),
+        "as_of": sr_as_of,
+        "sector_returns_as_of": sr_as_of,
+        "stocks_updated": stocks_updated,
+        "errors": errors,
     }
 
 

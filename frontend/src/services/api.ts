@@ -13,9 +13,20 @@ import type {
   WatchlistGroup,
 } from "../types";
 
-const API_URL =
-  import.meta.env.VITE_API_URL ??
-  (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
+const LOCAL_API_HOST_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i;
+
+export function resolveApiBaseUrl(): string {
+  const configured = (import.meta.env.VITE_API_URL ?? "").trim();
+  if (import.meta.env.PROD) {
+    if (!configured || LOCAL_API_HOST_RE.test(configured)) {
+      return "/api";
+    }
+    return configured;
+  }
+  return configured || "http://localhost:8000/api";
+}
+
+const API_URL = resolveApiBaseUrl();
 const inFlightGets = new Map<string, Promise<unknown>>();
 const responseCache = new Map<string, unknown>();
 const MAX_CACHE_ENTRIES = 200;

@@ -20,8 +20,11 @@ export interface MarketScheduleState {
   marketIsOpen: boolean;
   marketStatus: string;
   dataStatus: string;
+  dataSourceUnavailable: boolean;
   marketHours: MarketHoursConfig;
   lastUpdated: string | null;
+  lastPriceUpdate?: string | null;
+  lastDailyUpdate?: string | null;
 }
 
 let sharedSchedule: MarketScheduleState = {
@@ -31,8 +34,11 @@ let sharedSchedule: MarketScheduleState = {
   marketIsOpen: computeMarketOpenFromHours(DEFAULT_HOURS),
   marketStatus: computeMarketOpenFromHours(DEFAULT_HOURS) ? "MARKET OPEN" : "MARKET CLOSED",
   dataStatus: "DATA UNAVAILABLE",
+  dataSourceUnavailable: false,
   marketHours: DEFAULT_HOURS,
   lastUpdated: null,
+  lastPriceUpdate: null,
+  lastDailyUpdate: null,
 };
 
 const listeners = new Set<(next: MarketScheduleState) => void>();
@@ -92,6 +98,7 @@ function scheduleEquals(a: MarketScheduleState, b: MarketScheduleState): boolean
     a.marketIsOpen === b.marketIsOpen &&
     a.marketStatus === b.marketStatus &&
     a.dataStatus === b.dataStatus &&
+    a.dataSourceUnavailable === b.dataSourceUnavailable &&
     marketHoursKey(a.marketHours) === marketHoursKey(b.marketHours)
   );
 }
@@ -115,7 +122,15 @@ function applyHealth(health: HealthStatus): MarketScheduleState {
       : computeMarketOpenFromHours(hours);
   const rawData =
     health.market_data_status ?? (health.data_source === "DEMO" ? "DEMO DATA" : "DATA UNAVAILABLE");
-  const displayLabel = rawData === "DELAYED" ? "LIVE (PSX)" : rawData;
+  const dataSourceUnavailable =
+    Boolean(health.data_source_unavailable) ||
+    rawData === "DATA UNAVAILABLE" ||
+    health.data_source_health?.status === "unavailable";
+  const displayLabel = dataSourceUnavailable
+    ? "DATA UNAVAILABLE"
+    : rawData === "DELAYED"
+    ? "LIVE (PSX)"
+    : rawData;
   return {
     loaded: true,
     apiOnline: true,
@@ -123,8 +138,11 @@ function applyHealth(health: HealthStatus): MarketScheduleState {
     marketIsOpen,
     marketStatus: health.market_status ?? (marketIsOpen ? "MARKET OPEN" : "MARKET CLOSED"),
     dataStatus: displayLabel,
+    dataSourceUnavailable,
     marketHours: hours,
     lastUpdated: health.last_updated,
+    lastPriceUpdate: health.last_price_update ?? health.last_updated,
+    lastDailyUpdate: health.last_daily_update ?? health.last_daily_as_of ?? null,
   };
 }
 

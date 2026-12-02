@@ -88,6 +88,7 @@ export interface MarketOverview {
   data_source: string;
   last_updated: string | null;
   freshness_status?: FreshnessStatus;
+  data_source_unavailable?: boolean;
   cache_status?: string;
   market_status?: string;
   market_state?: string | null;
@@ -131,6 +132,10 @@ export interface MarketHoursConfig {
 
 export interface HealthStatus {
   status: string;
+  site?: { status: string };
+  database?: { status: string; backend?: string; persistent?: boolean; detail?: string };
+  data_source_health?: { status: string; source?: string; detail?: string };
+  data_source_unavailable?: boolean;
   data_source: string;
   market_data_status?: string;
   market_status?: string;
@@ -138,6 +143,10 @@ export interface HealthStatus {
   market_hours?: MarketHoursConfig;
   last_updated: string | null;
   checked_at?: string | null;
+  last_price_update?: string | null;
+  last_daily_update?: string | null;
+  last_daily_as_of?: string | null;
+  last_db_keepalive?: string | null;
   frontend_poll_interval_seconds: number;
   storage_backend?: string;
   storage_persistent?: boolean;
@@ -215,6 +224,7 @@ export interface BatchQuotesResponse {
   last_updated?: string | null;
   checked_at?: string | null;
   freshness_status?: FreshnessStatus;
+  data_source_unavailable?: boolean;
   cache_status?: string;
 }
 

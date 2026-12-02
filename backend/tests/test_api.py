@@ -177,6 +177,53 @@ class ProfessorStockApiTests(unittest.TestCase):
             [],
         )
 
+    def test_stock_notes_health_cron_and_sector_returns_overlay(self):
+        email = f"notes-{uuid.uuid4().hex}@example.test"
+        reg = self.client.post("/api/auth/register", json={"email": email, "password": "temporary-test-password"})
+        self.assertEqual(reg.status_code, 201)
+        headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        # Stock notes GET + PUT roundtrip
+        empty_note = self.client.get("/api/stock-notes/ogdc", headers=headers)
+        self.assertEqual(empty_note.status_code, 200)
+        self.assertEqual(empty_note.json()["text"], "")
+
+        saved_note = self.client.put("/api/stock-notes/ogdc", headers=headers, json={"text": "Support near 270"})
+        self.assertEqual(saved_note.status_code, 200)
+        self.assertEqual(self.client.get("/api/stock-notes/OGDC", headers=headers).json()["text"], "Support near 270")
+
+        # Cron daily job updates DB keepalive and daily status
+        cron_res = self.client.get("/api/cron/daily")
+        self.assertEqual(cron_res.status_code, 200)
+        cron_data = cron_res.json()
+        self.assertEqual(cron_data["status"], "ok")
+        self.assertTrue(cron_data["database_keepalive_at"])
+        self.assertTrue(cron_data["daily_update_at"])
+
+        # Health GET + HEAD return site, database, data_source_health, and update timestamps
+        head_res = self.client.head("/api/health")
+        self.assertEqual(head_res.status_code, 200)
+        health_res = self.client.get("/api/health")
+        self.assertEqual(health_res.status_code, 200)
+        hd = health_res.json()
+        self.assertEqual(hd["site"]["status"], "ok")
+        self.assertEqual(hd["database"]["status"], "ok")
+        self.assertIn(hd["data_source_health"]["status"], {"ok", "unavailable"})
+        self.assertIsNotNone(hd["last_price_update"])
+        self.assertIsNotNone(hd["last_daily_update"])
+        self.assertIsNotNone(hd["last_db_keepalive"])
+
+        # _extract_bundle_overlay handles list-based bundle["stocks"] and board KSE100 index
+        from app.services.sector_returns import _extract_bundle_overlay
+
+        overlay_q, overlay_k = _extract_bundle_overlay({
+            "last_updated": "2026-12-02T15:30:00+05:00",
+            "stocks": [{"symbol": "OGDC", "price": 275.25, "last_traded": "2026-12-02"}],
+            "board": {"indices": [{"index_id": "KSE100", "value": 177450.83, "ts": "2026-12-02T15:30:00+05:00"}]},
+        })
+        self.assertEqual(overlay_q["OGDC"], {"price": 275.25, "date": "2026-12-02"})
+        self.assertEqual(overlay_k, {"value": 177450.83, "date": "2026-12-02"})
+
 
 if __name__ == "__main__":
     unittest.main()

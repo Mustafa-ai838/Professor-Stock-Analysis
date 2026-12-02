@@ -18,7 +18,13 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { ErrorState, LoadingState, formatNumber } from "../components/ui";
+import {
+  ErrorState,
+  LoadingState,
+  formatDataUnavailableLabel,
+  formatMarketClosedLabel,
+  formatNumber,
+} from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { SETTINGS_VERSION } from "../config/chartConfig";
 import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
@@ -1346,12 +1352,15 @@ export function Screener() {
             <span className="screener-active-tf-pill">{activeTfMeta.priceLabel}</span>
           </div>
           <div className="results-meta-timestamp">
-            {refreshError ? (
-              <span className="screener-refresh-error">{refreshError}</span>
+            {refreshError || schedule.dataSourceUnavailable || data?.freshness_status === "UNAVAILABLE" ? (
+              <span className="screener-refresh-error">
+                {formatDataUnavailableLabel(lastQuotesUpdated ?? data?.last_updated ?? schedule.lastUpdated)}
+              </span>
+            ) : !schedule.marketIsOpen ? (
+              <span>{formatMarketClosedLabel(lastQuotesUpdated ?? data?.last_updated ?? schedule.lastUpdated)}</span>
             ) : (
               <span>
                 Last updated: {formatTimeHHMM(lastQuotesUpdated ?? data?.last_updated)} PKT
-                {!schedule.marketIsOpen ? " · Market closed" : ""}
               </span>
             )}
             <button

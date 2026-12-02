@@ -13,7 +13,7 @@ import {
 } from "../config/chartConfig";
 import { notifySaveError, notifySaved, notifySaving, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail, WatchlistGroup } from "../types";
-import { formatNumber, LoadingState } from "../components/ui";
+import { formatDataUnavailableLabel, formatMarketClosedLabel, formatNumber, LoadingState } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 
 const TradingViewChart = lazy(() =>
@@ -1336,9 +1336,12 @@ export function Market() {
   const todayPktStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
   const sourceStaleMs = lastListUpdated ? Date.now() - new Date(lastListUpdated).getTime() : 0;
   const isSourceStale =
-    schedule.marketIsOpen &&
-    lastListUpdated !== null &&
-    ((sourceDateStr !== null && sourceDateStr < todayPktStr) || sourceStaleMs > 5 * 60 * 1000);
+    schedule.dataSourceUnavailable ||
+    selectedDetail?.freshness_status === "UNAVAILABLE" ||
+    (schedule.marketIsOpen &&
+      lastListUpdated !== null &&
+      ((sourceDateStr !== null && sourceDateStr < todayPktStr) || sourceStaleMs > 5 * 60 * 1000));
+  const chartStatusTime = lastListUpdated ?? selectedDetail?.updated_at ?? schedule.lastUpdated;
 
   return (
     <div className={`tv-workspace ${rightPanel ? "tv-panel-open" : "tv-panel-closed"} ${focusMode ? "tv-focus-mode" : ""}`}>
@@ -1354,7 +1357,7 @@ export function Market() {
             <div className="tv-price-inline">
               {loadingChart && activeStock.price <= 0 ? (
                 <strong className="tv-live-price">—</strong>
-              ) : !listRefreshError && (activeStock.no_data || activeStock.freshness_status === "UNAVAILABLE") ? (
+              ) : activeStock.no_data ? (
                 <>
                   <strong className="tv-live-price">No data</strong>
                   <span className="tv-price-change">—</span>
@@ -1372,9 +1375,14 @@ export function Market() {
                 </>
               )}
             </div>
-            {listRefreshError && (
-              <span className="tv-wl-error-chip" title={listRefreshError}>
-                {listRefreshError}
+            {(listRefreshError || isSourceStale) && (
+              <span className="tv-wl-error-chip" title={listRefreshError || formatDataUnavailableLabel(chartStatusTime)}>
+                {listRefreshError || formatDataUnavailableLabel(chartStatusTime)}
+              </span>
+            )}
+            {!listRefreshError && !isSourceStale && !schedule.marketIsOpen && (
+              <span className="tv-wl-closed-chip" style={{ fontSize: "11px", color: "#64748b", marginLeft: "6px" }}>
+                {formatMarketClosedLabel(chartStatusTime)}
               </span>
             )}
           </div>
@@ -1550,18 +1558,22 @@ export function Market() {
         </div>
 
         <div className={`tv-wl-status-meta ${listRefreshError || isSourceStale ? "is-error" : ""}`}>
-          {listRefreshError ? (
-            <span>{listRefreshError}</span>
+          {listRefreshError || isSourceStale ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+              <span>{formatDataUnavailableLabel(chartStatusTime)}</span>
+              {listRefreshError && <span style={{ fontSize: "10px", opacity: 0.78 }}>{listRefreshError}</span>}
+            </div>
+          ) : !schedule.marketIsOpen ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+              <span>{formatMarketClosedLabel(chartStatusTime)}</span>
+              <span style={{ fontSize: "10px", opacity: 0.78 }}>
+                Last close check at {checkedAtLabel} PKT ({sourceUpdatedLabel} PKT)
+              </span>
+            </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-              <span>
-                Last updated: {sourceUpdatedLabel} PKT
-                {!schedule.marketIsOpen ? " · Market closed" : ""}
-              </span>
-              <span style={{ fontSize: "10px", opacity: 0.78 }}>
-                Checked at {checkedAtLabel}
-                {isSourceStale ? " · Source data not updating" : ""}
-              </span>
+              <span>Last updated: {sourceUpdatedLabel} PKT</span>
+              <span style={{ fontSize: "10px", opacity: 0.78 }}>Checked at {checkedAtLabel}</span>
             </div>
           )}
         </div>
