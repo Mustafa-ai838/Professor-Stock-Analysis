@@ -10,18 +10,35 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
 from ..database.base import utc_now
+from ..database.session import is_ephemeral_storage, storage_backend_label
 from ..models import (
     DividendRecord,
     HistoricalPrice,
     PortfolioHolding,
+    PriceAlert,
     ScreenerSetting,
     Sector,
     Stock,
     User,
     UserPreference,
+    WatchlistGroup,
+    WatchlistGroupItem,
     WatchlistStock,
 )
-from ..schemas import AuthInput, HoldingInput, PreferenceInput, WatchlistInput
+from ..schemas import (
+    AuthInput,
+    FavoriteSectorInput,
+    FavoriteStockInput,
+    HoldingInput,
+    PreferenceInput,
+    PriceAlertCreate,
+    PriceAlertUpdate,
+    SectorReturnsSettingsInput,
+    UserImportPayload,
+    WatchlistGroupCreate,
+    WatchlistGroupUpdate,
+    WatchlistInput,
+)
 from ..services import (
     calculate_indicators,
     create_access_token,
@@ -39,6 +56,19 @@ from ..services.cache import market_data_cache
 from ..services.config import market_data_config
 from ..services.provider_errors import DataUnavailable, ProviderNotFound
 from ..services.sector_returns import get_sector_returns_payload
+from ..services.user_settings import (
+    CURRENT_SETTINGS_VERSION,
+    DEFAULT_APP_SETTINGS,
+    DEFAULT_SECTOR_RETURNS_SETTINGS,
+    build_migrated_preference_payload,
+    ensure_schema_columns,
+    get_or_create_preference,
+    get_or_create_screener_setting,
+    migrate_fill_missing,
+    normalize_string_list,
+    normalize_symbol_list,
+    safe_json_loads,
+)
 
 router = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
@@ -190,6 +220,8 @@ def health(response: Response, db: Session = Depends(get_db)):
             "last_updated": status["last_updated"],
             "checked_at": status.get("checked_at"),
             "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
+            "storage_backend": storage_backend_label(),
+            "storage_persistent": not is_ephemeral_storage(),
         }
     latest_update = db.scalar(select(func.max(Stock.updated_at)))
     is_open = market_data_config.is_market_open_now()
@@ -201,6 +233,18 @@ def health(response: Response, db: Session = Depends(get_db)):
         "market_hours": market_hours,
         "last_updated": _utc_iso(latest_update) if latest_update is not None else None,
         "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
+        "storage_backend": storage_backend_label(),
+        "storage_persistent": not is_ephemeral_storage(),
+    }
+
+
+@router.get("/config/chart")
+def chart_config(response: Response):
+    _no_store(response)
+    return {
+        "default_symbol": market_data_config.default_chart_symbol,
+        "default_name": "KSE-100 Index",
+        "settings_version": CURRENT_SETTINGS_VERSION,
     }
 
 
@@ -211,8 +255,8 @@ def register(payload: AuthInput, db: Session = Depends(get_db)):
     user = User(email=payload.email, password_hash=hash_password(payload.password))
     db.add(user)
     db.flush()
-    db.add(UserPreference(user_id=user.id))
-    db.add(ScreenerSetting(user_id=user.id))
+    get_or_create_preference(db, user.id)
+    get_or_create_screener_setting(db, user.id)
     db.commit()
     return {
         "access_token": create_access_token(user.id),
@@ -772,8 +816,18 @@ def get_screener_settings(
 ):
     _no_store(response)
     user = _get_user(db, credentials)
-    record = db.scalar(select(ScreenerSetting).where(ScreenerSetting.user_id == user.id))
-    return {"settings": json.loads(record.settings_json) if record and record.settings_json else {}}
+    record = get_or_create_screener_setting(db, user.id)
+    parsed = safe_json_loads(record.settings_json, {})
+    migrated = migrate_fill_missing(parsed, {"settingsVersion": CURRENT_SETTINGS_VERSION})
+    if migrated != parsed:
+        record.settings_json = json.dumps(migrated)
+        record.updated_at = utc_now()
+        db.commit()
+    return {
+        "settings": migrated,
+        "settings_version": CURRENT_SETTINGS_VERSION,
+        "updated_at": _utc_iso(record.updated_at) if record.updated_at else None,
+    }
 
 
 @router.put("/screener/settings")
@@ -783,33 +837,43 @@ def save_screener_settings(
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, credentials)
-    record = db.scalar(select(ScreenerSetting).where(ScreenerSetting.user_id == user.id))
-    if record is None:
-        record = ScreenerSetting(user_id=user.id)
-        db.add(record)
-    try:
-        existing = json.loads(record.settings_json) if record.settings_json else {}
-        if not isinstance(existing, dict):
-            existing = {}
-    except Exception:
-        existing = {}
-    merged = {**existing, **(settings if isinstance(settings, dict) else {})}
+    record = get_or_create_screener_setting(db, user.id)
+    existing = safe_json_loads(record.settings_json, {})
+    incoming = settings if isinstance(settings, dict) else {}
+    merged = {**existing, **incoming}
+    merged["settingsVersion"] = CURRENT_SETTINGS_VERSION
     record.settings_json = json.dumps(merged)
+    record.updated_at = utc_now()
+
+    if "sectorReturnsKingsOnly" in incoming or "sectorReturnsTopN" in incoming:
+        pref = get_or_create_preference(db, user.id)
+        sr_curr = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
+        if "sectorReturnsKingsOnly" in incoming:
+            val = incoming["sectorReturnsKingsOnly"]
+            sr_curr["kingsOnly"] = val if isinstance(val, bool) else str(val).lower() != "false"
+        if incoming.get("sectorReturnsTopN") in {"3", "5", "all"}:
+            sr_curr["topN"] = incoming["sectorReturnsTopN"]
+        sr_curr["settingsVersion"] = CURRENT_SETTINGS_VERSION
+        pref.sector_returns_json = json.dumps(sr_curr)
+        pref.updated_at = utc_now()
+
     db.commit()
-    return {"message": "Screener settings saved.", "settings": merged}
+    return {
+        "message": "Screener settings saved.",
+        "settings": merged,
+        "settings_version": CURRENT_SETTINGS_VERSION,
+        "updated_at": _utc_iso(record.updated_at),
+    }
 
 
 DEFAULT_WATCHLIST_SEEDS = [
-    ("MTL", "Millat Tractors Limited", "Automobile Assembler"),
+    ("OGDC", "Oil & Gas Development Company Limited", "Oil & Gas Exploration Companies"),
     ("PPL", "Pakistan Petroleum Limited", "Oil & Gas Exploration Companies"),
-    ("TPLT", "TPL Trakker Limited", "Technology & Communication"),
-    ("TPL", "TPL Corp Limited", "Technology & Communication"),
+    ("POL", "Pakistan Oilfields Limited", "Oil & Gas Exploration Companies"),
     ("HBL", "Habib Bank Limited", "Commercial Banks"),
     ("MCB", "MCB Bank Limited", "Commercial Banks"),
     ("UBL", "United Bank Limited", "Commercial Banks"),
     ("MEBL", "Meezan Bank Limited", "Commercial Banks"),
-    ("OGDC", "Oil & Gas Development Company Limited", "Oil & Gas Exploration Companies"),
-    ("POL", "Pakistan Oilfields Limited", "Oil & Gas Exploration Companies"),
     ("HUBC", "The Hub Power Company Limited", "Power Generation & Distribution"),
     ("PSO", "Pakistan State Oil Company Limited", "Oil & Gas Marketing Companies"),
     ("LUCK", "Lucky Cement Limited", "Cement"),
@@ -818,15 +882,22 @@ DEFAULT_WATCHLIST_SEEDS = [
     ("EFERT", "Engro Fertilizers Limited", "Fertilizer"),
     ("SYS", "Systems Limited", "Technology & Communication"),
     ("TRG", "TRG Pakistan Limited", "Technology & Communication"),
+    ("TPLT", "TPL Trakker Limited", "Technology & Communication"),
+    ("TPL", "TPL Corp Limited", "Technology & Communication"),
 ]
 
 
 def _seed_guest_watchlist_psxlens(db: Session, user_id: int) -> None:
-    """Seed initial guest watchlist once when a fresh PSX Lens DB is created."""
+    """Seed initial guest watchlist once when a fresh PSX Lens DB is created; never re-seeds user edits."""
+    pref = get_or_create_preference(db, user_id)
+    if pref.watchlist_seeded:
+        return
     existing_count = db.scalar(
         select(func.count(WatchlistStock.id)).where(WatchlistStock.user_id == user_id)
     )
     if existing_count and existing_count > 0:
+        pref.watchlist_seeded = True
+        db.commit()
         return
     sectors_cache: dict[str, Sector] = {}
     for sym, name, sector_name in DEFAULT_WATCHLIST_SEEDS:
@@ -852,6 +923,7 @@ def _seed_guest_watchlist_psxlens(db: Session, user_id: int) -> None:
             db.add(st)
             db.flush()
         db.add(WatchlistStock(user_id=user_id, stock_id=st.id))
+    pref.watchlist_seeded = True
     db.commit()
 
 
@@ -993,9 +1065,10 @@ def set_watchlist_favorite(
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, credentials)
-    stock = db.scalar(select(Stock).where(Stock.symbol == symbol.upper()))
+    normalized = symbol.upper()
+    stock = db.scalar(select(Stock).where(Stock.symbol == normalized))
     if stock is None:
-        raise HTTPException(status_code=404, detail=f"Stock symbol {symbol.upper()} was not found.")
+        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized} was not found.")
     entry = db.scalar(
         select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == stock.id)
     )
@@ -1003,10 +1076,21 @@ def set_watchlist_favorite(
         raise HTTPException(status_code=404, detail=f"{stock.symbol} is not in your watchlist.")
     next_value = payload.is_favorite if (payload is not None and payload.is_favorite is not None) else not bool(entry.is_favorite)
     entry.is_favorite = bool(next_value)
+
+    pref = get_or_create_preference(db, user.id)
+    fav_stocks = set(normalize_symbol_list(safe_json_loads(pref.favorite_stocks_json, [])))
+    if entry.is_favorite:
+        fav_stocks.add(normalized)
+    else:
+        fav_stocks.discard(normalized)
+    pref.favorite_stocks_json = json.dumps(sorted(fav_stocks))
+    pref.updated_at = utc_now()
+
     db.commit()
     return {
         "symbol": stock.symbol,
         "is_favorite": bool(entry.is_favorite),
+        "favorite_stocks": sorted(fav_stocks),
         "message": f"{stock.symbol} {'added to' if entry.is_favorite else 'removed from'} favourites.",
     }
 
@@ -1165,6 +1249,15 @@ def remove_holding(
     return {"message": f"{symbol.upper()} removed from portfolio."}
 
 
+def _user_db_favorite_stocks(db: Session, user_id: int) -> list[str]:
+    rows = db.scalars(
+        select(WatchlistStock)
+        .options(joinedload(WatchlistStock.stock))
+        .where(WatchlistStock.user_id == user_id, WatchlistStock.is_favorite.is_(True))
+    ).all()
+    return [row.stock.symbol.upper() for row in rows if row.stock is not None]
+
+
 @router.get("/preferences")
 def get_preferences(
     response: Response,
@@ -1173,12 +1266,13 @@ def get_preferences(
 ):
     _no_store(response)
     user = _get_user(db, credentials)
-    pref = db.scalar(select(UserPreference).where(UserPreference.user_id == user.id))
-    return {
-        "currency": pref.currency if pref else "PKR",
-        "email_alerts": pref.email_alerts if pref else False,
-        "chart_settings": pref.chart_settings if pref and pref.chart_settings else "{}",
-    }
+    pref = get_or_create_preference(db, user.id)
+    db_favs = _user_db_favorite_stocks(db, user.id)
+    payload = build_migrated_preference_payload(pref, db_favs)
+    payload["storage_backend"] = storage_backend_label()
+    payload["storage_persistent"] = not is_ephemeral_storage()
+    payload["account"] = user.email
+    return payload
 
 
 @router.put("/preferences")
@@ -1188,21 +1282,639 @@ def save_preferences(
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, credentials)
-    pref = db.scalar(select(UserPreference).where(UserPreference.user_id == user.id))
-    if pref is None:
-        pref = UserPreference(user_id=user.id)
-        db.add(pref)
-    pref.currency = payload.currency
-    pref.email_alerts = payload.email_alerts
+    pref = get_or_create_preference(db, user.id)
+
+    if payload.currency is not None:
+        pref.currency = payload.currency
+    if payload.email_alerts is not None:
+        pref.email_alerts = payload.email_alerts
+
     if payload.chart_settings is not None:
-        pref.chart_settings = payload.chart_settings
+        existing_chart = safe_json_loads(pref.chart_settings, {})
+        incoming_chart = safe_json_loads(payload.chart_settings, {})
+        if isinstance(existing_chart, dict) and isinstance(incoming_chart, dict) and incoming_chart:
+            merged_chart = {**existing_chart, **incoming_chart}
+            merged_chart["settingsVersion"] = CURRENT_SETTINGS_VERSION
+            pref.chart_settings = json.dumps(merged_chart)
+            if isinstance(incoming_chart.get("favoriteSectors"), list):
+                pref.favorite_sectors_json = json.dumps(normalize_string_list(incoming_chart["favoriteSectors"]))
+            if isinstance(incoming_chart.get("lastSector"), str):
+                app_cfg = safe_json_loads(pref.app_settings_json, {})
+                app_cfg["lastSector"] = incoming_chart["lastSector"]
+                app_cfg["settingsVersion"] = CURRENT_SETTINGS_VERSION
+                pref.app_settings_json = json.dumps(app_cfg)
+        else:
+            pref.chart_settings = payload.chart_settings
+
+    if payload.favorite_sectors is not None:
+        clean_secs = normalize_string_list(payload.favorite_sectors)
+        pref.favorite_sectors_json = json.dumps(clean_secs)
+        chart_dict = safe_json_loads(pref.chart_settings, {})
+        chart_dict["favoriteSectors"] = clean_secs
+        chart_dict["settingsVersion"] = CURRENT_SETTINGS_VERSION
+        pref.chart_settings = json.dumps(chart_dict)
+
+    if payload.favorite_stocks is not None:
+        clean_syms = normalize_symbol_list(payload.favorite_stocks)
+        pref.favorite_stocks_json = json.dumps(clean_syms)
+        fav_set = set(clean_syms)
+        wl_rows = db.scalars(
+            select(WatchlistStock).options(joinedload(WatchlistStock.stock)).where(WatchlistStock.user_id == user.id)
+        ).all()
+        for wl in wl_rows:
+            if wl.stock:
+                wl.is_favorite = wl.stock.symbol.upper() in fav_set
+
+    if payload.sector_returns_settings is not None:
+        existing_sr = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
+        merged_sr = {**existing_sr, **payload.sector_returns_settings, "settingsVersion": CURRENT_SETTINGS_VERSION}
+        pref.sector_returns_json = json.dumps(merged_sr)
+
+    if payload.app_settings is not None:
+        existing_app = migrate_fill_missing(safe_json_loads(pref.app_settings_json, {}), DEFAULT_APP_SETTINGS)
+        merged_app = {**existing_app, **payload.app_settings, "settingsVersion": CURRENT_SETTINGS_VERSION}
+        pref.app_settings_json = json.dumps(merged_app)
+        if isinstance(merged_app.get("lastSector"), str):
+            chart_dict = safe_json_loads(pref.chart_settings, {})
+            chart_dict["lastSector"] = merged_app["lastSector"]
+            chart_dict["settingsVersion"] = CURRENT_SETTINGS_VERSION
+            pref.chart_settings = json.dumps(chart_dict)
+
+    pref.settings_version = CURRENT_SETTINGS_VERSION
+    pref.updated_at = utc_now()
+    db.commit()
+    db_favs = _user_db_favorite_stocks(db, user.id)
+    out = build_migrated_preference_payload(pref, db_favs)
+    out["message"] = "Preferences saved."
+    out["storage_backend"] = storage_backend_label()
+    out["storage_persistent"] = not is_ephemeral_storage()
+    return out
+
+
+@router.get("/favorites")
+def get_favorites(
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    db_favs = _user_db_favorite_stocks(db, user.id)
+    payload = build_migrated_preference_payload(pref, db_favs)
+    return {
+        "favorite_sectors": payload["favorite_sectors"],
+        "favorite_stocks": payload["favorite_stocks"],
+        "updated_at": payload["updated_at"],
+    }
+
+
+@router.put("/favorites/sectors")
+def toggle_favorite_sector(
+    payload: FavoriteSectorInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    sector_name = payload.sector.strip()
+    existing_chart = safe_json_loads(pref.chart_settings, {})
+    current = normalize_string_list(
+        safe_json_loads(pref.favorite_sectors_json, []) or existing_chart.get("favoriteSectors", [])
+    )
+    currently_fav = sector_name in current
+    next_fav = payload.is_favorite if payload.is_favorite is not None else not currently_fav
+    if next_fav and sector_name not in current:
+        current.append(sector_name)
+    elif not next_fav:
+        current = [s for s in current if s != sector_name]
+    pref.favorite_sectors_json = json.dumps(current)
+    existing_chart["favoriteSectors"] = current
+    existing_chart["settingsVersion"] = CURRENT_SETTINGS_VERSION
+    pref.chart_settings = json.dumps(existing_chart)
+    pref.updated_at = utc_now()
     db.commit()
     return {
-        "currency": pref.currency,
-        "email_alerts": pref.email_alerts,
-        "chart_settings": pref.chart_settings,
-        "message": "Preferences saved.",
+        "sector": sector_name,
+        "is_favorite": sector_name in current,
+        "favorite_sectors": current,
+        "message": f"{sector_name} {'starred' if sector_name in current else 'unstarred'}.",
     }
+
+
+@router.put("/favorites/stocks")
+def toggle_favorite_stock(
+    payload: FavoriteStockInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    symbol = payload.symbol.strip().upper()
+    current = normalize_symbol_list(
+        list(set(safe_json_loads(pref.favorite_stocks_json, [])) | set(_user_db_favorite_stocks(db, user.id)))
+    )
+    currently_fav = symbol in current
+    next_fav = payload.is_favorite if payload.is_favorite is not None else not currently_fav
+    if next_fav and symbol not in current:
+        current.append(symbol)
+    elif not next_fav:
+        current = [s for s in current if s != symbol]
+    pref.favorite_stocks_json = json.dumps(sorted(current))
+    pref.updated_at = utc_now()
+
+    stock = db.scalar(select(Stock).where(Stock.symbol == symbol))
+    if stock is not None:
+        wl_entry = db.scalar(
+            select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == stock.id)
+        )
+        if wl_entry is not None:
+            wl_entry.is_favorite = next_fav
+
+    db.commit()
+    return {
+        "symbol": symbol,
+        "is_favorite": next_fav,
+        "favorite_stocks": sorted(current),
+        "message": f"{symbol} {'starred' if next_fav else 'removed from favourites'}.",
+    }
+
+
+@router.get("/sector-returns/settings")
+def get_sector_returns_settings(
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    scr = get_or_create_screener_setting(db, user.id)
+    sr_data = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
+    scr_data = safe_json_loads(scr.settings_json, {})
+    if "sectorReturnsKingsOnly" in scr_data and "updatedAt" not in sr_data:
+        val = scr_data["sectorReturnsKingsOnly"]
+        sr_data["kingsOnly"] = val if isinstance(val, bool) else str(val).lower() != "false"
+    if scr_data.get("sectorReturnsTopN") in {"3", "5", "all"} and "updatedAt" not in sr_data:
+        sr_data["topN"] = scr_data["sectorReturnsTopN"]
+    return {"settings": sr_data, "settings_version": CURRENT_SETTINGS_VERSION}
+
+
+@router.put("/sector-returns/settings")
+def save_sector_returns_settings(
+    payload: SectorReturnsSettingsInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    scr = get_or_create_screener_setting(db, user.id)
+    sr_data = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
+    if payload.kingsOnly is not None:
+        sr_data["kingsOnly"] = bool(payload.kingsOnly)
+    if payload.topN is not None:
+        sr_data["topN"] = payload.topN
+    sr_data["updatedAt"] = payload.updatedAt or int(datetime.now(timezone.utc).timestamp() * 1000)
+    sr_data["settingsVersion"] = CURRENT_SETTINGS_VERSION
+    pref.sector_returns_json = json.dumps(sr_data)
+    pref.updated_at = utc_now()
+
+    scr_data = safe_json_loads(scr.settings_json, {})
+    scr_data["sectorReturnsKingsOnly"] = str(sr_data["kingsOnly"]).lower()
+    scr_data["sectorReturnsTopN"] = sr_data["topN"]
+    scr.settings_json = json.dumps(scr_data)
+    scr.updated_at = utc_now()
+    db.commit()
+    return {"settings": sr_data, "message": "Sector returns settings saved."}
+
+
+def _group_dict(group: WatchlistGroup) -> dict:
+    return {
+        "id": group.id,
+        "name": group.name,
+        "sort_order": group.sort_order,
+        "symbols": [item.symbol.upper() for item in sorted(group.items, key=lambda it: it.added_at)],
+        "created_at": _utc_iso(group.created_at),
+    }
+
+
+@router.get("/watchlist/groups")
+def get_watchlist_groups(
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    groups = db.scalars(
+        select(WatchlistGroup)
+        .options(joinedload(WatchlistGroup.items))
+        .where(WatchlistGroup.user_id == user.id)
+        .order_by(WatchlistGroup.sort_order, WatchlistGroup.id)
+    ).unique().all()
+    return {"items": [_group_dict(g) for g in groups]}
+
+
+@router.post("/watchlist/groups", status_code=201)
+def create_watchlist_group(
+    payload: WatchlistGroupCreate,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Group name is required.")
+    existing = db.scalar(
+        select(WatchlistGroup).where(WatchlistGroup.user_id == user.id, WatchlistGroup.name == name)
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail=f"Group '{name}' already exists.")
+    max_order = db.scalar(select(func.max(WatchlistGroup.sort_order)).where(WatchlistGroup.user_id == user.id)) or 0
+    group = WatchlistGroup(user_id=user.id, name=name, sort_order=max_order + 1)
+    db.add(group)
+    db.flush()
+    for sym in normalize_symbol_list(payload.symbols):
+        db.add(WatchlistGroupItem(group_id=group.id, symbol=sym))
+    db.commit()
+    db.refresh(group)
+    return {"item": _group_dict(group), "message": f"Watchlist group '{name}' created."}
+
+
+@router.patch("/watchlist/groups/{group_id}")
+def update_watchlist_group(
+    group_id: int,
+    payload: WatchlistGroupUpdate,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    group = db.scalar(
+        select(WatchlistGroup)
+        .options(joinedload(WatchlistGroup.items))
+        .where(WatchlistGroup.id == group_id, WatchlistGroup.user_id == user.id)
+    )
+    if group is None:
+        raise HTTPException(status_code=404, detail="Watchlist group not found.")
+    if payload.name is not None and payload.name.strip():
+        group.name = payload.name.strip()
+    if payload.symbols is not None:
+        wanted = normalize_symbol_list(payload.symbols)
+        existing_by_sym = {it.symbol.upper(): it for it in group.items}
+        for sym, it in list(existing_by_sym.items()):
+            if sym not in wanted:
+                db.delete(it)
+        for sym in wanted:
+            if sym not in existing_by_sym:
+                db.add(WatchlistGroupItem(group_id=group.id, symbol=sym))
+    db.commit()
+    db.refresh(group)
+    return {"item": _group_dict(group), "message": "Watchlist group updated."}
+
+
+@router.delete("/watchlist/groups/{group_id}")
+def delete_watchlist_group(
+    group_id: int,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    group = db.scalar(select(WatchlistGroup).where(WatchlistGroup.id == group_id, WatchlistGroup.user_id == user.id))
+    if group is None:
+        raise HTTPException(status_code=404, detail="Watchlist group not found.")
+    name = group.name
+    db.delete(group)
+    db.commit()
+    return {"message": f"Watchlist group '{name}' deleted."}
+
+
+@router.post("/watchlist/groups/{group_id}/stocks", status_code=201)
+def add_stock_to_watchlist_group(
+    group_id: int,
+    payload: WatchlistInput,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    group = db.scalar(
+        select(WatchlistGroup)
+        .options(joinedload(WatchlistGroup.items))
+        .where(WatchlistGroup.id == group_id, WatchlistGroup.user_id == user.id)
+    )
+    if group is None:
+        raise HTTPException(status_code=404, detail="Watchlist group not found.")
+    symbol = payload.symbol.strip().upper()
+    if not any(it.symbol.upper() == symbol for it in group.items):
+        db.add(WatchlistGroupItem(group_id=group.id, symbol=symbol))
+        db.commit()
+        db.refresh(group)
+    return {"item": _group_dict(group), "message": f"{symbol} added to {group.name}."}
+
+
+@router.delete("/watchlist/groups/{group_id}/stocks/{symbol}")
+def remove_stock_from_watchlist_group(
+    group_id: int,
+    symbol: str,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    group = db.scalar(
+        select(WatchlistGroup)
+        .options(joinedload(WatchlistGroup.items))
+        .where(WatchlistGroup.id == group_id, WatchlistGroup.user_id == user.id)
+    )
+    if group is None:
+        raise HTTPException(status_code=404, detail="Watchlist group not found.")
+    normalized = symbol.strip().upper()
+    item = next((it for it in group.items if it.symbol.upper() == normalized), None)
+    if item is not None:
+        db.delete(item)
+        db.commit()
+        db.refresh(group)
+    return {"item": _group_dict(group), "message": f"{normalized} removed from {group.name}."}
+
+
+def _alert_dict(alert: PriceAlert) -> dict:
+    return {
+        "id": alert.id,
+        "symbol": alert.symbol.upper(),
+        "condition": alert.condition,
+        "target_price": alert.target_price,
+        "note": alert.note,
+        "is_active": bool(alert.is_active),
+        "created_at": _utc_iso(alert.created_at),
+    }
+
+
+@router.get("/alerts")
+def get_price_alerts(
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    rows = db.scalars(
+        select(PriceAlert).where(PriceAlert.user_id == user.id).order_by(PriceAlert.created_at.desc(), PriceAlert.id.desc())
+    ).all()
+    return {"items": [_alert_dict(a) for a in rows]}
+
+
+@router.post("/alerts", status_code=201)
+def create_price_alert(
+    payload: PriceAlertCreate,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    alert = PriceAlert(
+        user_id=user.id,
+        symbol=payload.symbol.strip().upper(),
+        condition=payload.condition,
+        target_price=float(payload.target_price),
+        note=payload.note.strip() if payload.note else None,
+        is_active=True,
+    )
+    db.add(alert)
+    db.commit()
+    db.refresh(alert)
+    return {"item": _alert_dict(alert), "message": f"Price alert saved for {alert.symbol}."}
+
+
+@router.patch("/alerts/{alert_id}")
+def update_price_alert(
+    alert_id: int,
+    payload: PriceAlertUpdate,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    alert = db.scalar(select(PriceAlert).where(PriceAlert.id == alert_id, PriceAlert.user_id == user.id))
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Price alert not found.")
+    if payload.condition is not None:
+        alert.condition = payload.condition
+    if payload.target_price is not None:
+        alert.target_price = float(payload.target_price)
+    if payload.note is not None:
+        alert.note = payload.note.strip() or None
+    if payload.is_active is not None:
+        alert.is_active = bool(payload.is_active)
+    db.commit()
+    db.refresh(alert)
+    return {"item": _alert_dict(alert), "message": "Price alert updated."}
+
+
+@router.delete("/alerts/{alert_id}")
+def delete_price_alert(
+    alert_id: int,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    alert = db.scalar(select(PriceAlert).where(PriceAlert.id == alert_id, PriceAlert.user_id == user.id))
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Price alert not found.")
+    db.delete(alert)
+    db.commit()
+    return {"message": "Price alert deleted."}
+
+
+@router.get("/user/export")
+def export_user_data(
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    _no_store(response)
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    scr = get_or_create_screener_setting(db, user.id)
+    wl_rows = db.scalars(
+        select(WatchlistStock)
+        .options(joinedload(WatchlistStock.stock))
+        .where(WatchlistStock.user_id == user.id)
+        .order_by(WatchlistStock.added_at)
+    ).all()
+    groups = db.scalars(
+        select(WatchlistGroup)
+        .options(joinedload(WatchlistGroup.items))
+        .where(WatchlistGroup.user_id == user.id)
+        .order_by(WatchlistGroup.sort_order, WatchlistGroup.id)
+    ).unique().all()
+    alerts = db.scalars(
+        select(PriceAlert).where(PriceAlert.user_id == user.id).order_by(PriceAlert.id)
+    ).all()
+    holdings = db.scalars(
+        select(PortfolioHolding).options(joinedload(PortfolioHolding.stock)).where(PortfolioHolding.user_id == user.id)
+    ).all()
+    db_favs = [w.stock.symbol.upper() for w in wl_rows if w.stock and w.is_favorite]
+    pref_payload = build_migrated_preference_payload(pref, db_favs)
+    return {
+        "settings_version": CURRENT_SETTINGS_VERSION,
+        "exported_at": _utc_iso(utc_now()),
+        "account": user.email,
+        "preferences": {
+            "currency": pref_payload["currency"],
+            "email_alerts": pref_payload["email_alerts"],
+        },
+        "chart_settings": safe_json_loads(pref_payload["chart_settings"], {}),
+        "screener_settings": safe_json_loads(scr.settings_json, {}),
+        "sector_returns_settings": pref_payload["sector_returns_settings"],
+        "app_settings": pref_payload["app_settings"],
+        "favorite_sectors": pref_payload["favorite_sectors"],
+        "favorite_stocks": pref_payload["favorite_stocks"],
+        "watchlist": [
+            {"symbol": w.stock.symbol.upper(), "is_favorite": bool(w.is_favorite)}
+            for w in wl_rows if w.stock
+        ],
+        "watchlist_groups": [_group_dict(g) for g in groups],
+        "price_alerts": [_alert_dict(a) for a in alerts],
+        "portfolio": [
+            {"symbol": h.stock.symbol.upper(), "shares": h.shares, "average_cost": h.average_cost}
+            for h in holdings if h.stock
+        ],
+    }
+
+
+@router.post("/user/import")
+def import_user_data(
+    payload: UserImportPayload,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    user = _get_user(db, credentials)
+    pref = get_or_create_preference(db, user.id)
+    scr = get_or_create_screener_setting(db, user.id)
+
+    if isinstance(payload.preferences, dict):
+        if payload.preferences.get("currency") in {"PKR", "USD"}:
+            pref.currency = payload.preferences["currency"]
+        if isinstance(payload.preferences.get("email_alerts"), bool):
+            pref.email_alerts = payload.preferences["email_alerts"]
+
+    if payload.chart_settings is not None:
+        existing_chart = safe_json_loads(pref.chart_settings, {})
+        incoming_chart = (
+            payload.chart_settings
+            if isinstance(payload.chart_settings, dict)
+            else safe_json_loads(payload.chart_settings, {})
+        )
+        if isinstance(incoming_chart, dict):
+            pref.chart_settings = json.dumps({**existing_chart, **incoming_chart, "settingsVersion": CURRENT_SETTINGS_VERSION})
+
+    if isinstance(payload.screener_settings, dict):
+        existing_scr = safe_json_loads(scr.settings_json, {})
+        scr.settings_json = json.dumps({**existing_scr, **payload.screener_settings, "settingsVersion": CURRENT_SETTINGS_VERSION})
+        scr.updated_at = utc_now()
+
+    if isinstance(payload.sector_returns_settings, dict):
+        existing_sr = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
+        pref.sector_returns_json = json.dumps({**existing_sr, **payload.sector_returns_settings, "settingsVersion": CURRENT_SETTINGS_VERSION})
+
+    if isinstance(payload.app_settings, dict):
+        existing_app = migrate_fill_missing(safe_json_loads(pref.app_settings_json, {}), DEFAULT_APP_SETTINGS)
+        pref.app_settings_json = json.dumps({**existing_app, **payload.app_settings, "settingsVersion": CURRENT_SETTINGS_VERSION})
+
+    if payload.favorite_sectors is not None:
+        merged_sectors = normalize_string_list([
+            *safe_json_loads(pref.favorite_sectors_json, []),
+            *payload.favorite_sectors,
+        ])
+        pref.favorite_sectors_json = json.dumps(merged_sectors)
+        chart_dict = safe_json_loads(pref.chart_settings, {})
+        chart_dict["favoriteSectors"] = merged_sectors
+        pref.chart_settings = json.dumps(chart_dict)
+
+    fav_stock_set = set(normalize_symbol_list(safe_json_loads(pref.favorite_stocks_json, [])))
+    if payload.favorite_stocks is not None:
+        fav_stock_set.update(normalize_symbol_list(payload.favorite_stocks))
+
+    if payload.watchlist is not None:
+        pref.watchlist_seeded = True
+        default_sector = db.scalar(select(Sector).limit(1))
+        if default_sector is None:
+            default_sector = Sector(name="Miscellaneous")
+            db.add(default_sector)
+            db.flush()
+        for entry in payload.watchlist:
+            if isinstance(entry, str):
+                sym, is_fav = entry.strip().upper(), False
+            elif isinstance(entry, dict) and isinstance(entry.get("symbol"), str):
+                sym = entry["symbol"].strip().upper()
+                is_fav = bool(entry.get("is_favorite"))
+            else:
+                continue
+            if not sym:
+                continue
+            if is_fav:
+                fav_stock_set.add(sym)
+            st = db.scalar(select(Stock).where(Stock.symbol == sym))
+            if st is None and _uses_psx_lens():
+                try:
+                    st = _persist_provider_stock(db, provider.stock_detail(sym))
+                except Exception:
+                    st = Stock(symbol=sym, name=sym, sector=default_sector, price=0.0, change_pct=0.0, volume=0, market_cap=0, dividend_yield=0.0, updated_at=utc_now())
+                    db.add(st)
+                    db.flush()
+            if st is not None:
+                wl = db.scalar(select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == st.id))
+                if wl is None:
+                    db.add(WatchlistStock(user_id=user.id, stock_id=st.id, is_favorite=(sym in fav_stock_set)))
+                elif sym in fav_stock_set:
+                    wl.is_favorite = True
+
+    pref.favorite_stocks_json = json.dumps(sorted(fav_stock_set))
+
+    if payload.watchlist_groups is not None:
+        for grp in payload.watchlist_groups:
+            if not isinstance(grp, dict) or not isinstance(grp.get("name"), str):
+                continue
+            name = grp["name"].strip()
+            if not name:
+                continue
+            existing_grp = db.scalar(
+                select(WatchlistGroup).options(joinedload(WatchlistGroup.items)).where(WatchlistGroup.user_id == user.id, WatchlistGroup.name == name)
+            )
+            if existing_grp is None:
+                existing_grp = WatchlistGroup(user_id=user.id, name=name)
+                db.add(existing_grp)
+                db.flush()
+            existing_syms = {it.symbol.upper() for it in existing_grp.items}
+            for sym in normalize_symbol_list(grp.get("symbols")):
+                if sym not in existing_syms:
+                    db.add(WatchlistGroupItem(group_id=existing_grp.id, symbol=sym))
+
+    if payload.price_alerts is not None:
+        existing_alerts = {
+            (a.symbol.upper(), a.condition, a.target_price)
+            for a in db.scalars(select(PriceAlert).where(PriceAlert.user_id == user.id)).all()
+        }
+        for al in payload.price_alerts:
+            if not isinstance(al, dict) or not isinstance(al.get("symbol"), str):
+                continue
+            sym = al["symbol"].strip().upper()
+            cond = al.get("condition") if al.get("condition") in {"above", "below"} else "above"
+            try:
+                price_val = float(al.get("target_price"))
+            except (TypeError, ValueError):
+                continue
+            if price_val <= 0 or (sym, cond, price_val) in existing_alerts:
+                continue
+            db.add(PriceAlert(
+                user_id=user.id,
+                symbol=sym,
+                condition=cond,
+                target_price=price_val,
+                note=al.get("note") if isinstance(al.get("note"), str) else None,
+                is_active=bool(al.get("is_active", True)),
+            ))
+
+    pref.settings_version = CURRENT_SETTINGS_VERSION
+    pref.updated_at = utc_now()
+    db.commit()
+    return {"message": "User backup imported and merged successfully."}
 
 
 @router.get("/news")
@@ -1227,27 +1939,23 @@ def news(symbol: str | None = None):
 
 
 def initialize_database(db: Session):
-    cols = {row[1] for row in db.execute(text("PRAGMA table_info(watchlist_stocks)"))}
-    if "is_favorite" not in cols:
-        db.execute(text("ALTER TABLE watchlist_stocks ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT 0"))
-        db.commit()
+    ensure_schema_columns(db)
     if db.scalar(select(Stock.id).limit(1)) is not None:
         guest_user = db.get(User, DEMO_USER_ID)
-        if guest_user is not None:
+        if guest_user is not None and guest_user.email != DEMO_USER_EMAIL:
             guest_user.email = DEMO_USER_EMAIL
-            guest_user.password_hash = hash_password(secrets.token_urlsafe(32))
             db.commit()
         return
     if _uses_psx_lens():
-            if db.get(User, DEMO_USER_ID) is None:
-                local_user = User(email=DEMO_USER_EMAIL, password_hash=hash_password(secrets.token_urlsafe(32)))
-                db.add(local_user)
-                db.flush()
-                db.add(UserPreference(user_id=local_user.id))
-                db.add(ScreenerSetting(user_id=local_user.id))
-                db.commit()
-                _seed_guest_watchlist_psxlens(db, local_user.id)
-            return
+        if db.get(User, DEMO_USER_ID) is None:
+            local_user = User(email=DEMO_USER_EMAIL, password_hash=hash_password(secrets.token_urlsafe(32)))
+            db.add(local_user)
+            db.flush()
+            get_or_create_preference(db, local_user.id)
+            get_or_create_screener_setting(db, local_user.id)
+            db.commit()
+            _seed_guest_watchlist_psxlens(db, local_user.id)
+        return
     sectors_by_name: dict[str, Sector] = {}
     for definition in provider.stocks:
         sector_name = definition[2]

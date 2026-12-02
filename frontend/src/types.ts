@@ -102,6 +102,8 @@ export interface HistoryResponse {
   last_session?: string | null;
   omitted_bars?: number;
   high_low_note?: string | null;
+  no_data?: boolean;
+  message?: string | null;
   freshness_status?: FreshnessStatus;
   cache_status?: string;
   items: PricePoint[];
@@ -137,6 +139,52 @@ export interface HealthStatus {
   last_updated: string | null;
   checked_at?: string | null;
   frontend_poll_interval_seconds: number;
+  storage_backend?: string;
+  storage_persistent?: boolean;
+}
+
+export interface WatchlistGroup {
+  id: number;
+  name: string;
+  sort_order: number;
+  symbols: string[];
+  created_at: string;
+}
+
+export interface PriceAlertItem {
+  id: number;
+  symbol: string;
+  condition: "above" | "below";
+  target_price: number;
+  note?: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface UserPreferencesPayload {
+  settings_version: number;
+  currency: string;
+  email_alerts: boolean;
+  chart_settings?: string;
+  favorite_sectors: string[];
+  favorite_stocks: string[];
+  sector_returns_settings: {
+    settingsVersion?: number;
+    kingsOnly: boolean;
+    topN: "3" | "5" | "all";
+    updatedAt?: number;
+  };
+  app_settings: {
+    settingsVersion?: number;
+    openChartWith: "kse100" | "last";
+    lastViewedSymbol: string;
+    lastSector: string;
+  };
+  updated_at?: string | null;
+  storage_backend?: string;
+  storage_persistent?: boolean;
+  account?: string;
+  message?: string;
 }
 
 export interface BatchQuoteItem {

@@ -84,6 +84,7 @@ class MarketDataConfig:
     market_open_time: str = "09:30"
     market_close_time: str = "15:30"
     market_trading_days: tuple[int, ...] = (0, 1, 2, 3, 4)
+    default_chart_symbol: str = "KSE100"
 
     @classmethod
     def from_environment(cls) -> "MarketDataConfig":
@@ -92,6 +93,7 @@ class MarketDataConfig:
             ZoneInfo(tz_name)
         except ZoneInfoNotFoundError as error:
             raise RuntimeError(f"Unknown MARKET_TIMEZONE: {tz_name}") from error
+        default_sym = os.getenv("DEFAULT_CHART_SYMBOL", "KSE100").strip().upper() or "KSE100"
         return cls(
             frontend_poll_interval=_positive_int("FRONTEND_POLL_INTERVAL", 60),
             quote_cache_ttl=_positive_int("QUOTE_CACHE_TTL", 15),
@@ -106,6 +108,7 @@ class MarketDataConfig:
             market_open_time=_parse_hhmm("MARKET_OPEN_TIME", "09:30"),
             market_close_time=_parse_hhmm("MARKET_CLOSE_TIME", "15:30"),
             market_trading_days=_parse_trading_days("MARKET_TRADING_DAYS", "0,1,2,3,4"),
+            default_chart_symbol=default_sym,
         )
 
     def is_market_open_now(self, now_utc: datetime | None = None) -> bool:

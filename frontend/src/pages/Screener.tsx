@@ -15,9 +15,13 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Star,
+  X,
 } from "lucide-react";
 import { ErrorState, LoadingState, formatNumber } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
+import { SETTINGS_VERSION } from "../config/chartConfig";
+import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
 import { api, ApiError } from "../services/api";
 import type { BatchQuoteItem, ScreenerResponse } from "../types";
 
@@ -215,7 +219,38 @@ interface StoredScreenerStrategy {
   filters: ScreenerFilters;
   sortBy: SortKey;
   order: "asc" | "desc";
+  pageSize?: number;
   updatedAt: number;
+}
+
+interface NamedScreenerStrategy {
+  id: string;
+  name: string;
+  filters: ScreenerFilters;
+  sortBy: SortKey;
+  order: "asc" | "desc";
+  updatedAt: number;
+}
+
+function normalizeSavedStrategies(raw: unknown): NamedScreenerStrategy[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NamedScreenerStrategy[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    const parsed = parseSavedStrategy(rec.filters && typeof rec.filters === "object" ? { ...rec.filters, sortBy: rec.sortBy, order: rec.order } : rec);
+    if (!name || !parsed) continue;
+    out.push({
+      id: typeof rec.id === "string" && rec.id ? rec.id : `${Date.now()}-${out.length}`,
+      name,
+      filters: parsed.filters,
+      sortBy: parsed.sortBy,
+      order: parsed.order,
+      updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
+    });
+  }
+  return out;
 }
 
 function parseSavedStrategy(rawObj: unknown): StoredScreenerStrategy | null {
@@ -323,6 +358,12 @@ export function Screener() {
   const [lastQuotesUpdated, setLastQuotesUpdated] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusMessage, setStatusMessage] = useState("");
+  const [savedStrategies, setSavedStrategies] = useState<NamedScreenerStrategy[]>([]);
+  const [strategyName, setStrategyName] = useState("");
+  const [favoriteStocks, setFavoriteStocks] = useState<Set<string>>(new Set());
+  const [favoriteSectors, setFavoriteSectors] = useState<string[]>([]);
+  const hydratedFromDbRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
 
   const dataRef = useRef<ScreenerResponse | null>(null);
   dataRef.current = data;
@@ -362,46 +403,78 @@ export function Screener() {
     };
   }, []);
 
-  // Restore saved strategy from localStorage & database without letting empty/stale containers overwrite newer local saves
+  // Authoritative DB load on mount (localStorage used strictly as instant pre-render cache)
   useEffect(() => {
     let active = true;
-    const localSaved = loadCachedScreenerStrategy();
-    api
-      .screenerSettings()
-      .then((res) => {
+    Promise.all([
+      api.screenerSettings(),
+      api.favorites().catch(() => ({ favorite_sectors: [] as string[], favorite_stocks: [] as string[] })),
+    ])
+      .then(([res, favs]) => {
         if (!active) return;
-        const serverSaved = parseSavedStrategy(res.settings);
-        const localTs = localSaved?.updatedAt ?? 0;
-        const serverTs = serverSaved?.updatedAt ?? 0;
+        setFavoriteSectors(favs.favorite_sectors ?? []);
+        setFavoriteStocks(new Set((favs.favorite_stocks ?? []).map((s) => s.toUpperCase())));
 
-        if (serverSaved && (!localSaved || serverTs > localTs)) {
+        const rawSettings = (res.settings || {}) as Record<string, unknown>;
+        const serverStrategies = normalizeSavedStrategies(rawSettings.savedStrategies);
+        setSavedStrategies(serverStrategies);
+
+        const lastTarget =
+          rawSettings.lastFilters && typeof rawSettings.lastFilters === "object"
+            ? { ...(rawSettings.lastFilters as Record<string, unknown>), sortBy: rawSettings.sortBy, order: rawSettings.order, updatedAt: rawSettings.updatedAt }
+            : rawSettings;
+        const serverSaved = parseSavedStrategy(lastTarget);
+        if (serverSaved) {
           setFilters(serverSaved.filters);
           setApplied(serverSaved.filters);
           setSortBy(serverSaved.sortBy);
           setOrder(serverSaved.order);
+          if (typeof rawSettings.pageSize === "number" && [25, 50, 100].includes(rawSettings.pageSize)) {
+            setPageSize(rawSettings.pageSize);
+          }
           saveCachedScreenerStrategy({
             ...serverSaved.filters,
             sortBy: serverSaved.sortBy,
             order: serverSaved.order,
-            updatedAt: serverTs || Date.now(),
+            updatedAt: serverSaved.updatedAt || Date.now(),
           });
-        } else if (localSaved && (!serverSaved || localTs > serverTs)) {
-          const syncPayload = {
-            ...localSaved.filters,
-            sortBy: localSaved.sortBy,
-            order: localSaved.order,
-            updatedAt: localTs || Date.now(),
-          };
-          api.saveScreenerSettings(syncPayload as unknown as Record<string, string>).catch(() => {});
         }
+        hydratedFromDbRef.current = true;
       })
       .catch(() => {
-        // Keep localStorage saved strategy cleanly when offline
+        hydratedFromDbRef.current = true;
       });
     return () => {
       active = false;
     };
   }, []);
+
+  // Auto-save last used screener filters/sort immediately on change (debounced briefly)
+  useEffect(() => {
+    if (!hydratedFromDbRef.current) return;
+    const ts = Date.now();
+    const payload = {
+      ...applied,
+      lastFilters: applied,
+      sortBy,
+      order,
+      pageSize,
+      settingsVersion: SETTINGS_VERSION,
+      updatedAt: ts,
+    };
+    saveCachedScreenerStrategy({ ...applied, sortBy, order, updatedAt: ts });
+    if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      notifySaving("Saving...");
+      api
+        .saveScreenerSettings(payload)
+        .then(() => notifySaved("Saved"))
+        .catch(() => notifySaveError("Save failed"));
+    }, 320);
+    return () => {
+      if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [applied, sortBy, order, pageSize]);
 
   const buildQueryParams = useCallback(
     (source: ScreenerFilters, activeSort: SortKey, activeOrder: "asc" | "desc", page: number, size: number) => {
@@ -622,21 +695,114 @@ export function Screener() {
   };
 
   const handleSaveStrategy = async () => {
-    const payload = {
-      ...filters,
+    const cleanName = strategyName.trim() || `Strategy ${savedStrategies.length + 1}`;
+    const newEntry: NamedScreenerStrategy = {
+      id: `strat-${Date.now()}`,
+      name: cleanName,
+      filters: { ...filters },
       sortBy,
       order,
       updatedAt: Date.now(),
     };
+    const nextList = [newEntry, ...savedStrategies.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase())];
+    setSavedStrategies(nextList);
+    setStrategyName("");
     setApplied(filters);
     setCurrentPage(1);
-    saveCachedScreenerStrategy(payload);
+    const payload = {
+      ...filters,
+      lastFilters: filters,
+      savedStrategies: nextList,
+      sortBy,
+      order,
+      pageSize,
+      settingsVersion: SETTINGS_VERSION,
+      updatedAt: Date.now(),
+    };
+    saveCachedScreenerStrategy({ ...filters, sortBy, order, updatedAt: payload.updatedAt });
+    notifySaving("Saving...");
     try {
-      await api.saveScreenerSettings(payload as unknown as Record<string, string>);
-      setStatusMessage("Screener strategy saved.");
+      await api.saveScreenerSettings(payload);
+      notifySaved("Saved");
+      setStatusMessage(`Saved strategy "${cleanName}".`);
     } catch {
-      setStatusMessage("Screener strategy saved locally.");
+      notifySaveError("Save failed");
+      setStatusMessage("Saved locally (DB sync failed).");
     }
+  };
+
+  const handleLoadStrategy = (entry: NamedScreenerStrategy) => {
+    setFilters(entry.filters);
+    setApplied(entry.filters);
+    setSortBy(entry.sortBy);
+    setOrder(entry.order);
+    setCurrentPage(1);
+    setStatusMessage(`Loaded strategy "${entry.name}".`);
+  };
+
+  const handleDeleteStrategy = async (id: string) => {
+    const nextList = savedStrategies.filter((s) => s.id !== id);
+    setSavedStrategies(nextList);
+    notifySaving("Saving...");
+    try {
+      await api.saveScreenerSettings({ savedStrategies: nextList, settingsVersion: SETTINGS_VERSION });
+      notifySaved("Saved");
+    } catch {
+      notifySaveError("Save failed");
+    }
+  };
+
+  const handleApplyAbove60Preset = () => {
+    const preset: ScreenerFilters = {
+      ...filters,
+      rsiDaily: { active: true, op: "over", min: "60", max: "70" },
+      rsiWeekly: { active: true, op: "over", min: "60", max: "70" },
+      rsiMonthly: { active: true, op: "over", min: "60", max: "70" },
+    };
+    setFilters(preset);
+    setApplied(preset);
+    setCurrentPage(1);
+    setStatusMessage('Applied preset: Daily/Weekly/Monthly RSI "Above 60".');
+  };
+
+  const handleToggleStockStar = (symbol: string) => {
+    const upper = symbol.trim().toUpperCase();
+    const currentlyFav = favoriteStocks.has(upper);
+    setFavoriteStocks((prev) => {
+      const next = new Set(prev);
+      if (currentlyFav) next.delete(upper);
+      else next.add(upper);
+      return next;
+    });
+    notifySaving("Saving...");
+    api
+      .toggleFavoriteStock(upper, !currentlyFav)
+      .then((res) => {
+        setFavoriteStocks(new Set((res.favorite_stocks ?? []).map((s) => s.toUpperCase())));
+        notifySaved("Saved");
+      })
+      .catch(() => {
+        setFavoriteStocks((prev) => {
+          const next = new Set(prev);
+          if (currentlyFav) next.add(upper);
+          else next.delete(upper);
+          return next;
+        });
+        notifySaveError("Save failed");
+      });
+  };
+
+  const handleToggleSectorStar = (sectorName: string) => {
+    if (!sectorName || sectorName === "All Sectors" || sectorName === "Any Sector") return;
+    const isFav = favoriteSectors.includes(sectorName);
+    notifySaving("Saving...");
+    api
+      .toggleFavoriteSector(sectorName, !isFav)
+      .then((res) => {
+        setFavoriteSectors(res.favorite_sectors ?? []);
+        notifySaved("Saved");
+      })
+      .catch(() => notifySaveError("Save failed"));
   };
 
   const handleExportCsv = () => {
@@ -763,13 +929,29 @@ export function Screener() {
         </div>
 
         <div className="screener-actions-flex">
+          <button type="button" className="screener-btn-reset" onClick={handleApplyAbove60Preset} title="Apply Daily, Weekly & Monthly RSI Above 60 preset">
+            Preset: RSI &gt; 60
+          </button>
           <button type="button" className="screener-btn-reset" onClick={handleReset}>
             <RotateCcw size={14} /> Reset Filters
           </button>
           <button type="button" className="screener-btn-apply" onClick={handleApply}>
             <Filter size={14} /> Apply Filters
           </button>
-          <button type="button" className="screener-btn-save-strategy" onClick={handleSaveStrategy} title="Save filters to profile">
+          <input
+            type="text"
+            className="range-input screener-strategy-input"
+            placeholder="Strategy name..."
+            value={strategyName}
+            onChange={(e) => setStrategyName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleSaveStrategy();
+              }
+            }}
+          />
+          <button type="button" className="screener-btn-save-strategy" onClick={handleSaveStrategy} title="Save filters as reusable strategy">
             <Bookmark size={14} /> Save Strategy
           </button>
           <button type="button" className="screener-btn-reset" onClick={handleExportCsv} title="Download CSV">
@@ -777,6 +959,29 @@ export function Screener() {
           </button>
         </div>
       </div>
+
+      {savedStrategies.length > 0 && (
+        <div className="screener-strategies-bar">
+          <span className="screener-strategies-label">Saved Strategies:</span>
+          {savedStrategies.map((st) => (
+            <div key={st.id} className="screener-strategy-chip">
+              <button type="button" className="screener-strategy-load" onClick={() => handleLoadStrategy(st)}>
+                <Bookmark size={12} />
+                <span>{st.name}</span>
+              </button>
+              <button
+                type="button"
+                className="screener-strategy-del"
+                onClick={() => void handleDeleteStrategy(st.id)}
+                title={`Delete ${st.name}`}
+                aria-label={`Delete ${st.name}`}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Top Filter Panel */}
       <section className="filter-options-card">
@@ -988,6 +1193,17 @@ export function Screener() {
           <div className="filter-field-group">
             <label className="filter-label" htmlFor="screener-sector-select">
               Sectors
+              {filters.sector !== "All Sectors" && (
+                <button
+                  type="button"
+                  className={`tv-wl-star-btn ${favoriteSectors.includes(filters.sector) ? "is-fav" : ""}`}
+                  style={{ marginLeft: 6 }}
+                  onClick={() => handleToggleSectorStar(filters.sector)}
+                  title={favoriteSectors.includes(filters.sector) ? `Unstar ${filters.sector}` : `Star ${filters.sector}`}
+                >
+                  <Star size={12} fill={favoriteSectors.includes(filters.sector) ? "#eab308" : "none"} />
+                </button>
+              )}
             </label>
             <select
               id="screener-sector-select"
@@ -1001,11 +1217,18 @@ export function Screener() {
               }}
             >
               <option value="All Sectors">Any Sector</option>
-              {sectorOptions.map((sec) => (
-                <option key={sec} value={sec}>
-                  {sec}
+              {favoriteSectors.map((sec) => (
+                <option key={`fav-${sec}`} value={sec}>
+                  ★ {sec}
                 </option>
               ))}
+              {sectorOptions
+                .filter((sec) => !favoriteSectors.includes(sec))
+                .map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -1201,11 +1424,25 @@ export function Screener() {
                     <tr key={stock.symbol} className="screener-row-hover">
                       {/* 1. Stock Name */}
                       <td>
-                        <div className="screener-stock-cell" onClick={() => navigate(`/stocks/${stock.symbol}`)}>
-                          <span className="symbol-cell-strong">{stock.symbol}</span>
-                          <span className="screener-company-sub" title={stock.name}>
-                            {stock.name}
-                          </span>
+                        <div className="screener-stock-cell-row">
+                          <button
+                            type="button"
+                            className={`tv-wl-star-btn ${favoriteStocks.has(stock.symbol.toUpperCase()) ? "is-fav" : ""}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleStockStar(stock.symbol);
+                            }}
+                            title={favoriteStocks.has(stock.symbol.toUpperCase()) ? `Unstar ${stock.symbol}` : `Star ${stock.symbol}`}
+                            aria-label={`Star ${stock.symbol}`}
+                          >
+                            <Star size={12} fill={favoriteStocks.has(stock.symbol.toUpperCase()) ? "#eab308" : "none"} />
+                          </button>
+                          <div className="screener-stock-cell" onClick={() => navigate(`/stocks/${stock.symbol}`)}>
+                            <span className="symbol-cell-strong">{stock.symbol}</span>
+                            <span className="screener-company-sub" title={stock.name}>
+                              {stock.name}
+                            </span>
+                          </div>
                         </div>
                       </td>
 

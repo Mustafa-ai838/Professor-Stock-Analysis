@@ -3,11 +3,14 @@ import type {
   HealthStatus,
   HistoryResponse,
   MarketOverview,
+  PriceAlertItem,
   ScreenerResponse,
   Sector,
   SectorReturnsResponse,
   Stock,
   StockDetail,
+  UserPreferencesPayload,
+  WatchlistGroup,
 } from "../types";
 
 const API_URL =
@@ -214,12 +217,89 @@ export const api = {
       last_updated?: string | null;
     }>(`/news${query ? `?${query}` : ""}`);
   },
-  preferences: () => request<{ currency: string; email_alerts: boolean; chart_settings?: string }>("/preferences"),
-  savePreferences: (payload: { currency?: string; email_alerts?: boolean; chart_settings?: string }) =>
-    request<{ message: string; chart_settings?: string }>("/preferences", { method: "PUT", body: JSON.stringify(payload) }),
-  screenerSettings: () => request<{ settings: Record<string, string> }>("/screener/settings"),
-  saveScreenerSettings: (payload: Record<string, string>) =>
-    request<{ message: string }>("/screener/settings", { method: "PUT", body: JSON.stringify(payload) }),
+  chartConfig: () =>
+    request<{ default_symbol: string; default_name: string; settings_version: number }>("/config/chart"),
+  preferences: () => request<UserPreferencesPayload>("/preferences"),
+  savePreferences: (payload: {
+    currency?: string;
+    email_alerts?: boolean;
+    chart_settings?: string;
+    favorite_sectors?: string[];
+    favorite_stocks?: string[];
+    sector_returns_settings?: Record<string, unknown>;
+    app_settings?: Record<string, unknown>;
+  }) =>
+    request<UserPreferencesPayload>("/preferences", { method: "PUT", body: JSON.stringify(payload) }),
+  favorites: () =>
+    request<{ favorite_sectors: string[]; favorite_stocks: string[]; updated_at?: string | null }>("/favorites"),
+  toggleFavoriteSector: (sector: string, is_favorite?: boolean) =>
+    request<{ sector: string; is_favorite: boolean; favorite_sectors: string[]; message: string }>(
+      "/favorites/sectors",
+      { method: "PUT", body: JSON.stringify(is_favorite === undefined ? { sector } : { sector, is_favorite }) },
+    ),
+  toggleFavoriteStock: (symbol: string, is_favorite?: boolean) =>
+    request<{ symbol: string; is_favorite: boolean; favorite_stocks: string[]; message: string }>(
+      "/favorites/stocks",
+      { method: "PUT", body: JSON.stringify(is_favorite === undefined ? { symbol } : { symbol, is_favorite }) },
+    ),
+  sectorReturnsSettings: () =>
+    request<{ settings: { kingsOnly: boolean; topN: "3" | "5" | "all"; updatedAt?: number } }>("/sector-returns/settings"),
+  saveSectorReturnsSettings: (payload: { kingsOnly?: boolean; topN?: "3" | "5" | "all"; updatedAt?: number }) =>
+    request<{ settings: { kingsOnly: boolean; topN: "3" | "5" | "all"; updatedAt?: number }; message: string }>(
+      "/sector-returns/settings",
+      { method: "PUT", body: JSON.stringify(payload) },
+    ),
+  watchlistGroups: () => request<{ items: WatchlistGroup[] }>("/watchlist/groups"),
+  createWatchlistGroup: (name: string, symbols: string[] = []) =>
+    request<{ item: WatchlistGroup; message: string }>("/watchlist/groups", {
+      method: "POST",
+      body: JSON.stringify({ name, symbols }),
+    }),
+  updateWatchlistGroup: (id: number, payload: { name?: string; symbols?: string[] }) =>
+    request<{ item: WatchlistGroup; message: string }>(`/watchlist/groups/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteWatchlistGroup: (id: number) =>
+    request<{ message: string }>(`/watchlist/groups/${id}`, { method: "DELETE" }),
+  addStockToWatchlistGroup: (groupId: number, symbol: string) =>
+    request<{ item: WatchlistGroup; message: string }>(`/watchlist/groups/${groupId}/stocks`, {
+      method: "POST",
+      body: JSON.stringify({ symbol }),
+    }),
+  removeStockFromWatchlistGroup: (groupId: number, symbol: string) =>
+    request<{ item: WatchlistGroup; message: string }>(`/watchlist/groups/${groupId}/stocks/${encodeURIComponent(symbol)}`, {
+      method: "DELETE",
+    }),
+  alerts: () => request<{ items: PriceAlertItem[] }>("/alerts"),
+  createAlert: (payload: { symbol: string; condition: "above" | "below"; target_price: number; note?: string }) =>
+    request<{ item: PriceAlertItem; message: string }>("/alerts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateAlert: (id: number, payload: { condition?: "above" | "below"; target_price?: number; note?: string; is_active?: boolean }) =>
+    request<{ item: PriceAlertItem; message: string }>(`/alerts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlert: (id: number) =>
+    request<{ message: string }>(`/alerts/${id}`, { method: "DELETE" }),
+  stockNote: (symbol: string) =>
+    request<{ symbol: string; text: string; updated_at: string | null }>(`/stock-notes/${encodeURIComponent(symbol)}`),
+  saveStockNote: (symbol: string, text: string) =>
+    request<{ symbol: string; text: string; updated_at: string | null; message: string }>(
+      `/stock-notes/${encodeURIComponent(symbol)}`,
+      { method: "PUT", body: JSON.stringify({ text }) },
+    ),
+  exportUserData: () => request<Record<string, unknown>>("/user/export"),
+  importUserData: (payload: Record<string, unknown>) =>
+    request<{ message: string }>("/user/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  screenerSettings: () => request<{ settings: Record<string, unknown>; settings_version?: number; updated_at?: string | null }>("/screener/settings"),
+  saveScreenerSettings: (payload: Record<string, unknown>) =>
+    request<{ message: string; settings?: Record<string, unknown> }>("/screener/settings", { method: "PUT", body: JSON.stringify(payload) }),
   login: (payload: { email: string; password: string }) =>
     request<{ access_token: string; user: { id: number; email: string } }>("/auth/login", {
       method: "POST",

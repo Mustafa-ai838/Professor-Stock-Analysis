@@ -1,8 +1,18 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ChevronDown, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
+import { Bell, BellRing, ChevronDown, Focus, FolderPlus, Info, Layers3, NotebookPen, Plus, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { ApiError, api } from "../services/api";
-import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail } from "../types";
+import {
+  DEFAULT_CHART_NAME,
+  DEFAULT_CHART_SYMBOL,
+  DEFAULT_OPEN_CHART_WITH,
+  SETTINGS_VERSION,
+  formatChartDisplaySymbol,
+  isKse100Symbol,
+  type OpenChartWithOption,
+} from "../config/chartConfig";
+import { notifySaveError, notifySaved, notifySaving, scopedCacheKey, writeCachedJson } from "../services/persistence";
+import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail, WatchlistGroup } from "../types";
 import { formatNumber, LoadingState } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 
@@ -178,10 +188,45 @@ function loadCachedFavoriteSectors(): string[] {
 }
 
 interface PersistedChartSettings {
+  settingsVersion?: number;
   indicators?: ChartIndicatorsState;
   timeframe?: string;
   favoriteSectors?: string[];
+  lastSector?: string;
+  openChartWith?: OpenChartWithOption;
+  lastViewedSymbol?: string;
+  rightPanel?: "watchlist" | "sectors" | "alerts" | "notifications" | "info" | "notes" | null;
+  focusMode?: boolean;
   updatedAt?: number;
+}
+
+const APP_CHART_CACHE_PREFIX = "psa_app_chart_prefs_v2";
+
+function loadCachedAppPrefs(): { openChartWith: OpenChartWithOption; lastViewedSymbol: string; lastSector: string } {
+  try {
+    const raw = localStorage.getItem(scopedCacheKey(APP_CHART_CACHE_PREFIX));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      return {
+        openChartWith: parsed.openChartWith === "last" ? "last" : DEFAULT_OPEN_CHART_WITH,
+        lastViewedSymbol:
+          typeof parsed.lastViewedSymbol === "string" && parsed.lastViewedSymbol.trim()
+            ? parsed.lastViewedSymbol.trim().toUpperCase()
+            : DEFAULT_CHART_SYMBOL,
+        lastSector:
+          typeof parsed.lastSector === "string" && parsed.lastSector.trim()
+            ? parsed.lastSector
+            : "Any Sector",
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    openChartWith: DEFAULT_OPEN_CHART_WITH,
+    lastViewedSymbol: DEFAULT_CHART_SYMBOL,
+    lastSector: "Any Sector",
+  };
 }
 
 function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIndicatorsState {
@@ -231,7 +276,7 @@ function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timefram
       if (parsed && typeof parsed === "object") {
         return {
           indicators: normalizeLoadedIndicators(parsed.indicators),
-          timeframe: typeof parsed.timeframe === "string" ? parsed.timeframe : "1W",
+          timeframe: typeof parsed.timeframe === "string" ? parsed.timeframe : "1D",
           updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
         };
       }
@@ -241,27 +286,44 @@ function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timefram
   }
   return {
     indicators: structuredClone(DEFAULT_INDICATORS_STATE),
-    timeframe: "1W",
+    timeframe: "1D",
     updatedAt: 0,
   };
 }
 
 export function Market() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialSymbol = searchParams.get("symbol")?.toUpperCase() || "MTL";
+  const initialAppPrefs = useMemo(() => loadCachedAppPrefs(), []);
+  const urlSymbol = searchParams.get("symbol")?.trim().toUpperCase() || "";
+  const initialSymbol =
+    urlSymbol ||
+    (initialAppPrefs.openChartWith === "last" && initialAppPrefs.lastViewedSymbol
+      ? initialAppPrefs.lastViewedSymbol
+      : DEFAULT_CHART_SYMBOL);
 
   const initialSettings = useMemo(() => loadCachedChartSettings(), []);
   const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol);
+  const [openChartWith, setOpenChartWith] = useState<OpenChartWithOption>(initialAppPrefs.openChartWith);
+  const [lastViewedSymbol, setLastViewedSymbol] = useState<string>(initialAppPrefs.lastViewedSymbol);
+  const openChartWithRef = useRef<OpenChartWithOption>(openChartWith);
+  openChartWithRef.current = openChartWith;
+  const lastViewedSymbolRef = useRef<string>(lastViewedSymbol);
+  lastViewedSymbolRef.current = lastViewedSymbol;
 
-  const paramSymbol = searchParams.get("symbol")?.toUpperCase();
+  const paramSymbol = searchParams.get("symbol")?.trim().toUpperCase() || "";
   useEffect(() => {
     if (paramSymbol && paramSymbol !== selectedSymbol) {
       setSelectedSymbol(paramSymbol);
     }
   }, [paramSymbol, selectedSymbol]);
-  const [timeframe, setTimeframe] = useState<string>(initialSettings.timeframe);
+  const initialResolvedTimeframe =
+    isKse100Symbol(initialSymbol) && ["5M", "15M", "1H", "4H"].includes(initialSettings.timeframe.toUpperCase())
+      ? "1D"
+      : initialSettings.timeframe;
+  const [timeframe, setTimeframe] = useState<string>(initialResolvedTimeframe);
   const [selectedDetail, setSelectedDetail] = useState<StockDetail | null>(null);
-  const [_historyMeta, setHistoryMeta] = useState<Omit<HistoryResponse, "items"> | null>(null);
+  const [kse100Quote, setKse100Quote] = useState<StockDetail | null>(() => api.getCachedStock(DEFAULT_CHART_SYMBOL));
+  const [historyMeta, setHistoryMeta] = useState<Omit<HistoryResponse, "items"> | null>(null);
   const [bars, setBars] = useState<PricePoint[]>([]);
   const [loadingChart, setLoadingChart] = useState(true);
   const [chartError, setChartError] = useState("");
@@ -271,12 +333,18 @@ export function Market() {
   const [watchlistStocks, setWatchlistStocks] = useState<(Stock & { unsaved?: boolean })[]>([]);
   const watchlistStocksRef = useRef<(Stock & { unsaved?: boolean })[]>([]);
   watchlistStocksRef.current = watchlistStocks;
+  const [watchlistGroups, setWatchlistGroups] = useState<WatchlistGroup[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [showGroupCreate, setShowGroupCreate] = useState(false);
   const watchlistLoadSeqRef = useRef(0);
   const pendingAddSymbolsRef = useRef<Set<string>>(new Set());
   const authToken = localStorage.getItem("psa_token") ?? "";
 
   const [loadingWatchlist, setLoadingWatchlist] = useState(true);
-  const [selectedSector, setSelectedSector] = useState<string>("Any Sector");
+  const [selectedSector, setSelectedSector] = useState<string>(initialAppPrefs.lastSector || "Any Sector");
+  const selectedSectorRef = useRef<string>(selectedSector);
+  selectedSectorRef.current = selectedSector;
   const [favoriteSectors, setFavoriteSectors] = useState<string[]>(() => loadCachedFavoriteSectors());
   const [sectorMenuOpen, setSectorMenuOpen] = useState(false);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -295,6 +363,22 @@ export function Market() {
   const [indicators, setIndicators] = useState<ChartIndicatorsState>(initialSettings.indicators);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
+  type RightPanel = "watchlist" | "sectors" | "alerts" | "notifications" | "info" | "notes";
+  const [rightPanel, setRightPanel] = useState<RightPanel | null>("watchlist");
+  const [focusMode, setFocusMode] = useState(false);
+  const [alerts, setAlerts] = useState<import("../types").PriceAlertItem[]>([]);
+  const [stockNote, setStockNote] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [alertTarget, setAlertTarget] = useState("");
+  const [alertCondition, setAlertCondition] = useState<"above" | "below">("above");
+  const [sectorStockQuery, setSectorStockQuery] = useState("");
+  const [sectorStockRows, setSectorStockRows] = useState<Stock[]>([]);
+  const [favoriteStockSymbols, setFavoriteStockSymbols] = useState<Set<string>>(new Set());
+  const [notificationPrices, setNotificationPrices] = useState<Record<string, number>>({});
+  const rightPanelRef = useRef<RightPanel | null>("watchlist");
+  const focusModeRef = useRef(false);
+  rightPanelRef.current = rightPanel;
+  focusModeRef.current = focusMode;
 
   const indicatorsRef = useRef(indicators);
   indicatorsRef.current = indicators;
@@ -304,12 +388,28 @@ export function Market() {
   favoriteSectorsRef.current = favoriteSectors;
 
   const persistChartSettings = useCallback(
-    (nextIndicators: ChartIndicatorsState, nextTf: string, nextFavSectors?: string[]) => {
+    (
+      nextIndicators: ChartIndicatorsState,
+      nextTf: string,
+      nextFavSectors?: string[],
+      nextSector?: string,
+      nextOpenWith?: OpenChartWithOption,
+      nextLastViewed?: string,
+    ) => {
       const favs = nextFavSectors ?? favoriteSectorsRef.current;
+      const sectorVal = nextSector ?? selectedSectorRef.current;
+      const openWithVal = nextOpenWith ?? openChartWithRef.current;
+      const lastSymVal = nextLastViewed ?? lastViewedSymbolRef.current;
       const payload: PersistedChartSettings = {
+        settingsVersion: SETTINGS_VERSION,
         indicators: nextIndicators,
         timeframe: nextTf,
         favoriteSectors: favs,
+        lastSector: sectorVal,
+        openChartWith: openWithVal,
+        lastViewedSymbol: lastSymVal,
+        rightPanel: rightPanelRef.current,
+        focusMode: focusModeRef.current,
         updatedAt: Date.now(),
       };
       const json = JSON.stringify(payload);
@@ -317,77 +417,143 @@ export function Market() {
         localStorage.setItem(chartSettingsStorageKey(), json);
         localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, json);
         localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(favs));
+        writeCachedJson(scopedCacheKey(APP_CHART_CACHE_PREFIX), {
+          settingsVersion: SETTINGS_VERSION,
+          openChartWith: openWithVal,
+          lastViewedSymbol: lastSymVal,
+          lastSector: sectorVal,
+        });
       } catch {
         // ignore
       }
-      api.savePreferences({ chart_settings: json }).catch(() => {
-        // silent sync
-      });
+      notifySaving("Saving...");
+      api
+        .savePreferences({
+          chart_settings: json,
+          favorite_sectors: favs,
+          app_settings: {
+            settingsVersion: SETTINGS_VERSION,
+            openChartWith: openWithVal,
+            lastViewedSymbol: lastSymVal,
+            lastSector: sectorVal,
+          },
+        })
+        .then(() => notifySaved("Saved"))
+        .catch(() => notifySaveError("Save failed"));
     },
     [],
   );
 
-  // Load database preferences on mount or auth change without letting stale/empty Vercel containers overwrite newer local settings
+  // Authoritative database hydration (show fast cache immediately, then adopt DB as source of truth)
   useEffect(() => {
     let active = true;
     const cachedFavs = loadCachedFavoriteSectors();
-    const localChart = loadCachedChartSettings();
-    const hasLocalSaved = Boolean(
-      localStorage.getItem(chartSettingsStorageKey()) ??
-      localStorage.getItem(CHART_SETTINGS_STORAGE_KEY),
-    );
     setFavoriteSectors(cachedFavs);
     api
       .preferences()
       .then((res) => {
         if (!active) return;
-        if (!res.chart_settings || res.chart_settings === "{}") {
-          if (hasLocalSaved || cachedFavs.length > 0) {
-            persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
-          }
-          return;
+        const appCfg = res.app_settings;
+        const resolvedOpenWith: OpenChartWithOption =
+          appCfg?.openChartWith === "last" ? "last" : DEFAULT_OPEN_CHART_WITH;
+        const resolvedLastSym =
+          typeof appCfg?.lastViewedSymbol === "string" && appCfg.lastViewedSymbol.trim()
+            ? appCfg.lastViewedSymbol.trim().toUpperCase()
+            : DEFAULT_CHART_SYMBOL;
+        const resolvedSector =
+          typeof appCfg?.lastSector === "string" && appCfg.lastSector.trim()
+            ? appCfg.lastSector
+            : "Any Sector";
+
+        setOpenChartWith(resolvedOpenWith);
+        setLastViewedSymbol(resolvedLastSym);
+        setSelectedSector(resolvedSector);
+        writeCachedJson(scopedCacheKey(APP_CHART_CACHE_PREFIX), {
+          settingsVersion: SETTINGS_VERSION,
+          openChartWith: resolvedOpenWith,
+          lastViewedSymbol: resolvedLastSym,
+          lastSector: resolvedSector,
+        });
+
+        const explicitUrlSym = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
+        if (!explicitUrlSym) {
+          const targetSym = resolvedOpenWith === "last" && resolvedLastSym ? resolvedLastSym : DEFAULT_CHART_SYMBOL;
+          setSelectedSymbol(targetSym);
         }
-        try {
-          const parsed = JSON.parse(res.chart_settings);
-          if (parsed && typeof parsed === "object") {
-            const serverTs =
-              typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
-            if (hasLocalSaved && localChart.updatedAt > 0 && serverTs <= localChart.updatedAt) {
-              if (serverTs < localChart.updatedAt) {
-                persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
+
+        if (Array.isArray(res.favorite_sectors)) {
+          const dbFavs = normalizeFavoriteSectors(res.favorite_sectors);
+          setFavoriteSectors(dbFavs);
+          localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(dbFavs));
+        }
+        if (Array.isArray(res.favorite_stocks)) {
+          setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
+        }
+
+        if (res.chart_settings && res.chart_settings !== "{}") {
+          try {
+            const parsed = JSON.parse(res.chart_settings) as PersistedChartSettings;
+            if (parsed && typeof parsed === "object") {
+              if (parsed.indicators) {
+                setIndicators((prev) =>
+                  normalizeLoadedIndicators({
+                    ...prev,
+                    ...parsed.indicators,
+                  }),
+                );
               }
-              return;
+              if (typeof parsed.timeframe === "string") {
+                const targetSym =
+                  explicitUrlSym ||
+                  (resolvedOpenWith === "last" && resolvedLastSym ? resolvedLastSym : DEFAULT_CHART_SYMBOL);
+                if (isKse100Symbol(targetSym) && ["5M", "15M", "1H", "4H"].includes(parsed.timeframe.toUpperCase())) {
+                  setTimeframe("1D");
+                } else {
+                  setTimeframe(parsed.timeframe);
+                }
+              }
+              if (
+                parsed.rightPanel === null ||
+                ["watchlist", "sectors", "alerts", "notifications", "info", "notes"].includes(String(parsed.rightPanel))
+              ) {
+                setRightPanel(parsed.rightPanel ?? null);
+              }
+              if (typeof parsed.focusMode === "boolean") {
+                setFocusMode(parsed.focusMode);
+              }
+              if (typeof parsed.lastSector === "string" && !appCfg?.lastSector) {
+                setSelectedSector(parsed.lastSector);
+              }
+              localStorage.setItem(chartSettingsStorageKey(), res.chart_settings);
+              localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, res.chart_settings);
             }
-            if (parsed.indicators) {
-              setIndicators((prev) => normalizeLoadedIndicators({
-                ...prev,
-                ...parsed.indicators,
-              }));
-            }
-            if (typeof parsed.timeframe === "string") {
-              setTimeframe(parsed.timeframe);
-            }
-            if (Array.isArray(parsed.favoriteSectors)) {
-              const nextFavs = normalizeFavoriteSectors(parsed.favoriteSectors);
-              setFavoriteSectors(nextFavs);
-              localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
-            } else if (cachedFavs.length > 0) {
-              persistChartSettings(indicatorsRef.current, timeframeRef.current, cachedFavs);
-            }
-            localStorage.setItem(chartSettingsStorageKey(), res.chart_settings);
-            localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, res.chart_settings);
+          } catch {
+            // ignore parse error
           }
-        } catch {
-          // ignore parse error
         }
       })
       .catch(() => {
-        // demo / offline
+        // Offline / keep fast cache
       });
+
+    api
+      .watchlistGroups()
+      .then((res) => {
+        if (active) setWatchlistGroups(res.items ?? []);
+      })
+      .catch(() => {});
+
+    api
+      .stock(DEFAULT_CHART_SYMBOL)
+      .then((q) => {
+        if (active) setKse100Quote(q);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
-  }, [authToken, persistChartSettings]);
+  }, [authToken]);
 
   const loadWatchlist = useCallback(async () => {
     const seq = ++watchlistLoadSeqRef.current;
@@ -427,22 +593,47 @@ export function Market() {
     if (!selectedSymbol && currentWl.length === 0) return;
 
     try {
-      const batch = await api.quotes();
+      const [batch, kseRes] = await Promise.all([
+        api.quotes(),
+        api.stock(DEFAULT_CHART_SYMBOL).catch(() => null),
+      ]);
+      if (kseRes) {
+        setKse100Quote(kseRes);
+      }
       const bySymbol = new Map<string, BatchQuoteItem>(
         (batch.items ?? []).map((q) => [q.symbol.toUpperCase(), q]),
       );
+      if (kseRes) {
+        bySymbol.set(DEFAULT_CHART_SYMBOL, {
+          symbol: DEFAULT_CHART_SYMBOL,
+          price: kseRes.price,
+          change: kseRes.change,
+          change_pct: kseRes.change_pct,
+          volume: kseRes.volume,
+          open: kseRes.open,
+          high: kseRes.high,
+          low: kseRes.low,
+          previous_close: kseRes.previous_close,
+          updated_at: kseRes.updated_at,
+          last_traded: kseRes.last_traded,
+          freshness_status: kseRes.freshness_status,
+          data_source: kseRes.data_source,
+        });
+      }
       const missingSet = new Set((batch.missing_symbols ?? []).map((s) => s.toUpperCase()));
+      if (kseRes) missingSet.delete(DEFAULT_CHART_SYMBOL);
 
       setWatchlistStocks((prev) => mergeStockQuotes(prev, bySymbol, missingSet, true));
 
       const symUpper = selectedSymbol.toUpperCase();
       const selectedQuote = bySymbol.get(symUpper);
       const selectedMissing =
-        missingSet.has(symUpper) ||
-        !selectedQuote ||
-        selectedQuote.freshness_status === "UNAVAILABLE" ||
-        !Number.isFinite(selectedQuote.price) ||
-        selectedQuote.price <= 0;
+        !isKse100Symbol(symUpper) &&
+        (missingSet.has(symUpper) ||
+          !selectedQuote ||
+          selectedQuote.freshness_status === "UNAVAILABLE" ||
+          !Number.isFinite(selectedQuote.price) ||
+          selectedQuote.price <= 0);
 
       if (selectedMissing) {
         setSelectedDetail((prev) => {
@@ -607,6 +798,91 @@ export function Market() {
     void loadSelectedDetail();
   }, [loadSelectedDetail]);
 
+  useEffect(() => {
+    void api.alerts().then((res) => setAlerts(res.items ?? [])).catch(() => setAlerts([]));
+  }, [authToken]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.stocks(sectorStockQuery, selectedSector === "Any Sector" ? "" : selectedSector, 200),
+      api.favorites(),
+    ])
+      .then(([stocks, favorites]) => {
+        if (!active) return;
+        const favoriteSet = new Set(favorites.favorite_stocks.map((symbol) => symbol.toUpperCase()));
+        setFavoriteStockSymbols(favoriteSet);
+        setSectorStockRows((stocks.items ?? []).map((stock) => ({ ...stock, is_favorite: favoriteSet.has(stock.symbol.toUpperCase()) })));
+      })
+      .catch(() => {
+        if (active) setSectorStockRows([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sectorStockQuery, selectedSector]);
+
+  useEffect(() => {
+    if (rightPanel !== "notifications") return;
+    const symbols = [...new Set(alerts.filter((a) => a.is_active).map((a) => a.symbol))];
+    if (!symbols.length) {
+      setNotificationPrices({});
+      return;
+    }
+    let active = true;
+    api.quotes(symbols).then((res) => {
+      if (active) setNotificationPrices(Object.fromEntries((res.items ?? []).map((quote) => [quote.symbol.toUpperCase(), quote.price])));
+    }).catch(() => {
+      if (active) setNotificationPrices({});
+    });
+    return () => { active = false; };
+  }, [rightPanel, alerts]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .stockNote(selectedSymbol)
+      .then((res) => {
+        if (active) setStockNote(res.text);
+      })
+      .catch(() => {
+        if (active) setStockNote("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedSymbol, authToken]);
+
+  const persistPanelState = useCallback((panel: RightPanel | null, focus: boolean) => {
+    rightPanelRef.current = panel;
+    focusModeRef.current = focus;
+    persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current);
+  }, [persistChartSettings]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setFocusMode((prev) => {
+          persistPanelState(rightPanelRef.current, !prev);
+          return !prev;
+        });
+      }
+      if (event.key === "Escape" && focusModeRef.current) {
+        setFocusMode(false);
+        persistPanelState(rightPanelRef.current, false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [persistPanelState]);
+
+  useEffect(() => {
+    document.body.classList.toggle("tv-focus-active", focusMode);
+    return () => document.body.classList.remove("tv-focus-active");
+  }, [focusMode]);
+
   const loadHistory = useCallback(async () => {
     const seq = ++historySeqRef.current;
     const tfUpper = timeframe.toUpperCase();
@@ -642,6 +918,8 @@ export function Market() {
         last_session: res.last_session,
         omitted_bars: res.omitted_bars,
         high_low_note: res.high_low_note,
+        no_data: res.no_data,
+        message: res.message,
         freshness_status: res.freshness_status,
         cache_status: res.cache_status,
       });
@@ -665,7 +943,7 @@ export function Market() {
   // Background preload popular & watchlist stocks when idle so switching stocks feels instant
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const popular = ["MTL", "UBL", "HBL", "MCB", "OGDC", "PPL", "HUBC", "LUCK", "TPLT"];
+      const popular = [DEFAULT_CHART_SYMBOL, "OGDC", "UBL", "HBL", "MCB", "PPL", "HUBC", "LUCK", "TPLT"];
       const wlSyms = watchlistStocksRef.current.slice(0, 8).map((s) => s.symbol);
       void api.preloadPopularStocks([...wlSyms, ...popular], timeframe);
     }, 1000);
@@ -674,10 +952,41 @@ export function Market() {
 
   const selectStock = (sym: string) => {
     const upper = sym.toUpperCase();
-    api.prefetchStock(upper, timeframe);
+    api.prefetchStock(upper, isKse100Symbol(upper) && ["5M", "15M", "1H", "4H"].includes(timeframe.toUpperCase()) ? "1D" : timeframe);
+    if (isKse100Symbol(upper) && ["5M", "15M", "1H", "4H"].includes(timeframe.toUpperCase())) {
+      setTimeframe("1D");
+    }
     setSelectedSymbol(upper);
+    setLastViewedSymbol(upper);
+    lastViewedSymbolRef.current = upper;
     setSearchParams({ symbol: upper }, { replace: true });
+    persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current, selectedSectorRef.current, openChartWithRef.current, upper);
   };
+
+  const handleSelectSector = useCallback(
+    (nextSector: string) => {
+      setSelectedSector(nextSector);
+      selectedSectorRef.current = nextSector;
+      persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current, nextSector);
+    },
+    [persistChartSettings],
+  );
+
+  const handleSetOpenChartWith = useCallback(
+    (mode: OpenChartWithOption) => {
+      setOpenChartWith(mode);
+      openChartWithRef.current = mode;
+      persistChartSettings(
+        indicatorsRef.current,
+        timeframeRef.current,
+        favoriteSectorsRef.current,
+        selectedSectorRef.current,
+        mode,
+        lastViewedSymbolRef.current,
+      );
+    },
+    [persistChartSettings],
+  );
 
   const favoriteSectorSet = useMemo(() => new Set(favoriteSectors), [favoriteSectors]);
 
@@ -698,9 +1007,18 @@ export function Market() {
         : [...current, sectorName];
       favoriteSectorsRef.current = nextFavs;
       setFavoriteSectors(nextFavs);
-      persistChartSettings(indicatorsRef.current, timeframeRef.current, nextFavs);
+      notifySaving("Saving...");
+      api
+        .toggleFavoriteSector(sectorName, !exists)
+        .then(() => {
+          localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
+          notifySaved("Saved");
+        })
+        .catch(() => {
+          notifySaveError("Save failed");
+        });
     },
-    [persistChartSettings],
+    [],
   );
 
   const savedSymbolSet = useMemo(
@@ -801,21 +1119,29 @@ export function Market() {
     setWatchlistStocks((prev) =>
       prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: nextFav } : s)),
     );
+    notifySaving("Saving...");
     try {
       const res = await api.toggleWatchlistFavorite(symbolToToggle, nextFav);
       setWatchlistStocks((prev) =>
         prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: res.is_favorite } : s)),
       );
+      notifySaved("Saved");
     } catch (err) {
       setWatchlistStocks((prev) =>
         prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: currentFavorite } : s)),
       );
+      notifySaveError("Save failed");
       setWlNotice({
         kind: "error",
         text: err instanceof Error ? err.message : `Could not update favourite for ${symbolToToggle}.`,
       });
     }
   }
+
+  const activeGroup = useMemo(
+    () => watchlistGroups.find((g) => g.id === activeGroupId) ?? null,
+    [watchlistGroups, activeGroupId],
+  );
 
   const favoritesCount = useMemo(
     () => watchlistStocks.filter((stk) => Boolean(stk.is_favorite)).length,
@@ -833,14 +1159,34 @@ export function Market() {
     return counts;
   }, [watchlistStocks]);
 
-  // Filter strictly inside saved SQLite Watchlist; Favourites always sort ON TOP inside each sector
+  // Filter strictly inside saved Watchlist / Group; Favourites always sort ON TOP
   const filteredWatchlist = useMemo(() => {
+    const groupSymSet = activeGroup ? new Set(activeGroup.symbols.map((s) => s.toUpperCase())) : null;
     const matching = watchlistStocks.filter((stk) => {
+      if (groupSymSet && !groupSymSet.has(stk.symbol.toUpperCase())) return false;
       if (showFavoritesOnly && !stk.is_favorite) return false;
       return matchesWatchlistSector(stk.sector, selectedSector);
     });
     return [...matching].sort((a, b) => Number(Boolean(b.is_favorite)) - Number(Boolean(a.is_favorite)));
-  }, [watchlistStocks, selectedSector, showFavoritesOnly]);
+  }, [watchlistStocks, selectedSector, showFavoritesOnly, activeGroup]);
+
+  async function handleCreateGroup() {
+    const clean = newGroupName.trim();
+    if (!clean) return;
+    notifySaving("Saving...");
+    try {
+      const initialSyms = !isKse100Symbol(selectedSymbol) ? [selectedSymbol] : [];
+      const res = await api.createWatchlistGroup(clean, initialSyms);
+      setWatchlistGroups((prev) => [...prev, res.item]);
+      setActiveGroupId(res.item.id);
+      setNewGroupName("");
+      setShowGroupCreate(false);
+      notifySaved("Saved");
+    } catch (err) {
+      notifySaveError("Save failed");
+      setWlNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not create group." });
+    }
+  }
 
   // Resolve current stock header quote + change
   const activeStock = useMemo(() => {
@@ -855,6 +1201,18 @@ export function Market() {
         change_pct: selectedDetail.change_pct,
         no_data: selectedDetail.no_data,
         freshness_status: selectedDetail.freshness_status,
+      };
+    }
+    if (isKse100Symbol(selectedSymbol) && kse100Quote) {
+      const chg = kse100Quote.change ?? 0;
+      return {
+        symbol: DEFAULT_CHART_SYMBOL,
+        name: DEFAULT_CHART_NAME,
+        price: kse100Quote.price,
+        change: chg,
+        change_pct: kse100Quote.change_pct,
+        no_data: kse100Quote.no_data,
+        freshness_status: kse100Quote.freshness_status,
       };
     }
     const inWl = watchlistStocks.find((s) => s.symbol === selectedSymbol);
@@ -878,14 +1236,14 @@ export function Market() {
     const pct = prev > 0 ? (diff / prev) * 100 : 0;
     return {
       symbol: selectedSymbol,
-      name: selectedSymbol === "MTL" ? "Millat Tractors Limited" : selectedSymbol,
+      name: isKse100Symbol(selectedSymbol) ? DEFAULT_CHART_NAME : selectedSymbol,
       price: close,
       change: diff,
       change_pct: pct,
       no_data: false,
       freshness_status: undefined,
     };
-  }, [selectedDetail, watchlistStocks, selectedSymbol, bars]);
+  }, [selectedDetail, kse100Quote, watchlistStocks, selectedSymbol, bars]);
 
   const handleAddMa = () => {
     const usedLengths = new Set(indicators.mas.map((m) => m.length));
@@ -953,7 +1311,6 @@ export function Market() {
   };
 
   const isPositive = activeStock.change >= 0;
-  const isSimulatedIntraday = ["5m", "15m", "1H", "4H"].includes(timeframe);
 
   const sourceUpdatedLabel = lastListUpdated
     ? new Date(lastListUpdated).toLocaleTimeString("en-GB", {
@@ -984,13 +1341,13 @@ export function Market() {
     ((sourceDateStr !== null && sourceDateStr < todayPktStr) || sourceStaleMs > 5 * 60 * 1000);
 
   return (
-    <div className="tv-workspace">
+    <div className={`tv-workspace ${rightPanel ? "tv-panel-open" : "tv-panel-closed"} ${focusMode ? "tv-focus-mode" : ""}`}>
       {/* Main Chart Column (Left) */}
       <section className="tv-main-column">
         {/* Top Toolbar matching TradingView Light Theme - Single Compact Line (max 38px) */}
         <header className="tv-toolbar">
           <div className="tv-toolbar-left">
-            <h1 className="tv-sym-h1">{activeStock.symbol}</h1>
+            <h1 className="tv-sym-h1">{formatChartDisplaySymbol(activeStock.symbol)}</h1>
             <span className="tv-company-meta">
               {activeStock.name} · {timeframe} · PSX
             </span>
@@ -1020,17 +1377,41 @@ export function Market() {
                 {listRefreshError}
               </span>
             )}
-            {isSimulatedIntraday && (
-              <span
-                className="tv-simulated-badge"
-                title="Intraday bars derived from verified PSX daily OHLCV"
-              >
-                Simulated
-              </span>
-            )}
           </div>
 
           <div className="tv-toolbar-right">
+            <div className="tv-open-with-toggle" role="group" aria-label="Open chart with">
+              <span className="tv-open-with-label">Open:</span>
+              <button
+                type="button"
+                className={`tv-open-with-btn ${openChartWith === "kse100" ? "active" : ""}`}
+                onClick={() => handleSetOpenChartWith("kse100")}
+                title="Open Chart page with KSE-100 Index by default"
+              >
+                KSE-100
+              </button>
+              <button
+                type="button"
+                className={`tv-open-with-btn ${openChartWith === "last" ? "active" : ""}`}
+                onClick={() => handleSetOpenChartWith("last")}
+                title="Open Chart page with your last viewed stock"
+              >
+                Last
+              </button>
+            </div>
+            <button
+              type="button"
+              className={`tv-action-btn ${focusMode ? "active" : ""}`}
+              onClick={() => {
+                const next = !focusMode;
+                setFocusMode(next);
+                persistPanelState(rightPanelRef.current, next);
+              }}
+              title={focusMode ? "Exit Focus (Esc)" : "Enter Focus (F)"}
+            >
+              <Focus size={12} />
+              <span>{focusMode ? "Exit focus" : "Focus"}</span>
+            </button>
             <nav className="tv-timeframe-bar" aria-label="Chart timeframes">
               {TIMEFRAMES.map((tf) => (
                 <button
@@ -1093,6 +1474,24 @@ export function Market() {
                 Retry
               </button>
             </div>
+          ) : bars.length === 0 ? (
+            <div className="tv-chart-state">
+              <p className="tv-error-msg">
+                {historyMeta?.message ||
+                  (isKse100Symbol(selectedSymbol)
+                    ? "No data available for KSE-100"
+                    : `No historical price data available for ${selectedSymbol}.`)}
+              </p>
+              {isKse100Symbol(selectedSymbol) && timeframe !== "1D" && (
+                <button
+                  type="button"
+                  className="tv-btn-primary"
+                  onClick={() => handleSelectTimeframe("1D")}
+                >
+                  Switch to 1D Daily (Real KSE-100 Data)
+                </button>
+              )}
+            </div>
           ) : (
             <Suspense fallback={<div className="tv-chart-state"><LoadingState label={`Loading ${selectedSymbol} ${timeframe} chart…`} /></div>}>
               <TradingViewChart
@@ -1110,7 +1509,36 @@ export function Market() {
         </div>
       </section>
 
-      {/* Watchlist Sidebar (Right — Synced to SQLite My Watchlist) */}
+      {/* Right Edge Tool Panels */}
+      {!focusMode && (
+        <aside className="tv-right-rail" aria-label="Chart panels">
+          {([
+            ["watchlist", "Watchlist", <Star size={15} />],
+            ["sectors", "Sectors and stocks", <Layers3 size={15} />],
+            ["alerts", "Alerts", <Bell size={15} />],
+            ["notifications", "Notifications", <BellRing size={15} />],
+            ["info", "Stock info", <Info size={15} />],
+            ["notes", "Notes", <NotebookPen size={15} />],
+          ] as const).map(([panel, label, icon]) => (
+            <button
+              key={panel}
+              type="button"
+              className={`tv-right-rail-btn ${rightPanel === panel ? "active" : ""}`}
+              title={label}
+              aria-label={label}
+              onClick={() => {
+                const next = rightPanel === panel ? null : panel;
+                setRightPanel(next);
+                persistPanelState(next, focusMode);
+              }}
+            >
+              {icon}
+            </button>
+          ))}
+        </aside>
+      )}
+
+      {rightPanel === "watchlist" && !focusMode && (
       <aside className="tv-watchlist-sidebar" aria-label="My Watchlist">
         <div className="tv-wl-header">
           <span className="tv-wl-title">WATCHLIST</span>
@@ -1214,13 +1642,64 @@ export function Market() {
           </div>
         )}
 
+        {/* Watchlist Groups Bar */}
+        <div className="tv-wl-groups-row">
+          <button
+            type="button"
+            className={`tv-wl-group-chip ${activeGroupId === null ? "active" : ""}`}
+            onClick={() => setActiveGroupId(null)}
+          >
+            All Saved
+          </button>
+          {watchlistGroups.map((grp) => (
+            <button
+              key={grp.id}
+              type="button"
+              className={`tv-wl-group-chip ${activeGroupId === grp.id ? "active" : ""}`}
+              onClick={() => setActiveGroupId(activeGroupId === grp.id ? null : grp.id)}
+              title={`${grp.name} (${grp.symbols.length} stocks)`}
+            >
+              {grp.name} ({grp.symbols.length})
+            </button>
+          ))}
+          <button
+            type="button"
+            className="tv-wl-group-chip tv-wl-group-add"
+            onClick={() => setShowGroupCreate((v) => !v)}
+            title="Create Watchlist Group"
+          >
+            <FolderPlus size={11} />
+            <span>+ Group</span>
+          </button>
+        </div>
+
+        {showGroupCreate && (
+          <div className="tv-wl-group-create">
+            <input
+              type="text"
+              placeholder="New group name..."
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleCreateGroup();
+                }
+              }}
+            />
+            <button type="button" onClick={() => void handleCreateGroup()}>
+              Create
+            </button>
+          </div>
+        )}
+
         {/* Watchlist Filters: All tab + Any Sector dropdown + Favourites */}
         <div className="tv-wl-filter-row" ref={sectorPickerRef}>
           <button
             type="button"
             className={`tv-wl-filter-btn ${selectedSector === "Any Sector" && !showFavoritesOnly ? "active" : ""}`}
             onClick={() => {
-              setSelectedSector("Any Sector");
+              handleSelectSector("Any Sector");
               setShowFavoritesOnly(false);
               setSectorMenuOpen(false);
             }}
@@ -1267,13 +1746,13 @@ export function Market() {
                       aria-selected={selectedSector === sec}
                       className={`tv-wl-sector-option ${selectedSector === sec ? "active" : ""}`}
                       onClick={() => {
-                        setSelectedSector(sec);
+                        handleSelectSector(sec);
                         setSectorMenuOpen(false);
                       }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setSelectedSector(sec);
+                          handleSelectSector(sec);
                           setSectorMenuOpen(false);
                         }
                       }}
@@ -1332,6 +1811,40 @@ export function Market() {
         </div>
 
         <div className={`tv-wl-rows ${listRefreshError ? "is-stale" : ""}`}>
+          {/* Pinned Benchmark Index Row Always Accessible at Top */}
+          <div
+            role="button"
+            tabIndex={0}
+            className={`tv-wl-row tv-wl-pinned-index ${isKse100Symbol(selectedSymbol) ? "active" : ""}`}
+            onMouseEnter={() => api.prefetchStock(DEFAULT_CHART_SYMBOL, "1D")}
+            onClick={() => selectStock(DEFAULT_CHART_SYMBOL)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                selectStock(DEFAULT_CHART_SYMBOL);
+              }
+            }}
+            title={`${DEFAULT_CHART_NAME} · Click to view KSE-100 Index chart`}
+          >
+            <span className="tv-wl-sym-cell">
+              <span className="tv-wl-index-badge">IDX</span>
+              <span className="tv-wl-sym">KSE-100</span>
+            </span>
+            <span className="tv-wl-last">
+              {kse100Quote && kse100Quote.price > 0 ? formatNumber(kse100Quote.price) : "—"}
+            </span>
+            <span
+              className={`tv-wl-chg ${
+                !kse100Quote ? "" : (kse100Quote.change_pct ?? 0) >= 0 ? "tv-up" : "tv-down"
+              }`}
+            >
+              {!kse100Quote
+                ? "—"
+                : `${kse100Quote.change_pct >= 0 ? "+" : ""}${kse100Quote.change_pct.toFixed(2)}%`}
+            </span>
+            <span />
+          </div>
+
           {loadingWatchlist && watchlistStocks.length === 0 ? (
             <div className="tv-wl-empty">Loading saved watchlist…</div>
           ) : (
@@ -1414,6 +1927,124 @@ export function Market() {
           Synced with My Watchlist · Add or remove stocks in either place.
         </div>
       </aside>
+      )}
+
+      {rightPanel && rightPanel !== "watchlist" && !focusMode && (
+        <aside className="tv-chart-side-panel" aria-label={rightPanel}>
+          <div className="tv-side-panel-header">
+            <b>{{
+              sectors: "Sectors and stocks",
+              alerts: "Alerts",
+              notifications: "Notifications",
+              info: "Stock info",
+              notes: "Notes",
+            }[rightPanel]}</b>
+            <button type="button" className="tv-side-close" title="Close panel" onClick={() => {
+              setRightPanel(null);
+              persistPanelState(null, false);
+            }}><X size={14} /></button>
+          </div>
+          {rightPanel === "sectors" && (
+            <div className="tv-side-panel-content">
+              <select value={selectedSector} onChange={(e) => handleSelectSector(e.target.value)}>
+                {orderedSectorOptions.map((sector) => <option key={sector} value={sector}>{sector}</option>)}
+              </select>
+              <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
+              <div className="tv-sector-stock-list">
+                {sectorStockRows.map((stock) => (
+                  <button type="button" key={stock.symbol} className={stock.symbol === selectedSymbol ? "active" : ""} onClick={() => selectStock(stock.symbol)}>
+                    <Star
+                      size={11}
+                      fill={favoriteStockSymbols.has(stock.symbol.toUpperCase()) ? "#eab308" : "none"}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const symbol = stock.symbol.toUpperCase();
+                        const isFavorite = favoriteStockSymbols.has(symbol);
+                        notifySaving("Saving...");
+                        void api.toggleFavoriteStock(symbol, !isFavorite).then((res) => {
+                          setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
+                          setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
+                          notifySaved("Saved");
+                        }).catch(() => notifySaveError("Save failed"));
+                      }}
+                    />
+                    <b>{stock.symbol}</b>
+                    <span>{formatNumber(stock.price)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {rightPanel === "alerts" && (
+            <div className="tv-side-panel-content">
+              <div className="tv-alert-create">
+                <select value={alertCondition} onChange={(e) => setAlertCondition(e.target.value as "above" | "below")}>
+                  <option value="above">Above</option>
+                  <option value="below">Below</option>
+                </select>
+                <input type="number" min="0.01" step="0.01" placeholder="Target price" value={alertTarget} onChange={(e) => setAlertTarget(e.target.value)} />
+                <button type="button" onClick={async () => {
+                  const target = Number(alertTarget);
+                  if (!Number.isFinite(target) || target <= 0) return;
+                  await api.createAlert({ symbol: selectedSymbol, condition: alertCondition, target_price: target });
+                  setAlertTarget("");
+                  const res = await api.alerts();
+                  setAlerts(res.items ?? []);
+                }}>Add alert</button>
+              </div>
+              {alerts.filter((a) => a.symbol === selectedSymbol).map((a) => (
+                <div className="tv-alert-row" key={a.id}>
+                  <button type="button" className={a.is_active ? "active" : ""} onClick={async () => {
+                    await api.updateAlert(a.id, { is_active: !a.is_active });
+                    const res = await api.alerts(); setAlerts(res.items ?? []);
+                  }}>{a.condition === "above" ? "Above" : "Below"} {formatNumber(a.target_price)}</button>
+                  <button type="button" title="Delete alert" onClick={async () => {
+                    await api.deleteAlert(a.id); const res = await api.alerts(); setAlerts(res.items ?? []);
+                  }}><Trash2 size={12} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          {rightPanel === "notifications" && (
+            <div className="tv-side-panel-content">
+              {alerts.filter((a) => a.is_active).map((a) => {
+                const price = notificationPrices[a.symbol.toUpperCase()];
+                if (!Number.isFinite(price)) return null;
+                const triggered = a.condition === "above" ? price >= a.target_price : price <= a.target_price;
+                return triggered ? <div className="tv-alert-row" key={a.id}><b>{a.symbol}</b> triggered {a.condition} {formatNumber(a.target_price)}</div> : null;
+              })}
+              {alerts.filter((a) => a.is_active).every((a) => {
+                const price = notificationPrices[a.symbol.toUpperCase()];
+                if (!Number.isFinite(price)) return true;
+                return a.condition === "above" ? price < a.target_price : price > a.target_price;
+              }) && <div className="tv-side-empty">No triggered alerts.</div>}
+            </div>
+          )}
+          {rightPanel === "info" && (
+            <div className="tv-stock-info">
+              {[
+                ["Open", selectedDetail?.open == null ? "N/A" : formatNumber(selectedDetail.open)],
+                ["Day range", selectedDetail?.low == null || selectedDetail?.high == null ? "N/A" : `${formatNumber(selectedDetail.low)} – ${formatNumber(selectedDetail.high)}`],
+                ["Volume", selectedDetail?.volume == null ? "N/A" : formatNumber(selectedDetail.volume)],
+                ["52-week range", selectedDetail?.low_52w == null || selectedDetail?.high_52w == null ? "N/A" : `${formatNumber(selectedDetail.low_52w)} – ${formatNumber(selectedDetail.high_52w)}`],
+                ["P/E", selectedDetail?.pe_ratio == null ? "N/A" : `${formatNumber(selectedDetail.pe_ratio)}x`],
+                ["EPS", "N/A"],
+                ["Dividend yield", selectedDetail?.dividend_yield == null ? "N/A" : `${formatNumber(selectedDetail.dividend_yield)}%`],
+                ["Market cap", selectedDetail?.market_cap == null ? "N/A" : `PKR ${formatNumber(selectedDetail.market_cap)}`],
+              ].map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
+            </div>
+          )}
+          {rightPanel === "notes" && (
+            <div className="tv-side-panel-content">
+              <textarea className="tv-stock-note" value={stockNote} onChange={(e) => setStockNote(e.target.value)} placeholder={`Notes for ${selectedSymbol}`} />
+              <button type="button" className="tv-side-save" disabled={savingNote} onClick={async () => {
+                setSavingNote(true);
+                await api.saveStockNote(selectedSymbol, stockNote).finally(() => setSavingNote(false));
+              }}>{savingNote ? "Saving…" : "Save note"}</button>
+            </div>
+          )}
+        </aside>
+      )}
 
       {/* Indicators Dropdown / Manager Modal (4 Supported Indicators Only) */}
       <IndicatorsMenu

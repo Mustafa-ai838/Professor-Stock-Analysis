@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Crown } from "lucide-react";
 import { PageHeading, Panel } from "../components/ui";
+import { notifySaveError, notifySaved, notifySaving, readCachedJson, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import { api } from "../services/api";
 import type {
   SectorKingBlock,
@@ -12,6 +13,7 @@ import type {
 } from "../types";
 
 type SectorReturnsTab = "yearly" | "half-yearly" | "quarterly" | "kings";
+type TopNOption = "3" | "5" | "all";
 
 interface SelectedTileState {
   gridKey: string;
@@ -20,6 +22,7 @@ interface SelectedTileState {
 }
 
 const KINGS_ONLY_STORAGE_KEY = "sector-returns-kings-only";
+const TOP_N_STORAGE_PREFIX = "psa_sector_returns_top_n_v2";
 
 function formatReturnPct(value: number | null, decimals = 0): string {
   if (value === null || Number.isNaN(value)) return "N/A";
@@ -58,18 +61,21 @@ function RankingGrid({
   selected,
   onSelectTile,
   kingsOnly,
+  topN,
 }: {
   gridKey: string;
   grid: SectorReturnGrid;
   selected: SelectedTileState | null;
   onSelectTile: (next: SelectedTileState | null) => void;
   kingsOnly: boolean;
+  topN: TopNOption;
 }) {
   return (
     <div className="sr-grid-scroll">
       <div className="sr-columns-track">
         {grid.columns.map((col: SectorReturnColumn) => {
-          const sortedTiles = sortColumnTiles(col.sectors, kingsOnly);
+          const allSorted = sortColumnTiles(col.sectors, kingsOnly);
+          const sortedTiles = topN === "all" ? allSorted : allSorted.slice(0, Number(topN));
           return (
             <div key={col.id} className="sr-col">
               <div className="sr-period-header">{col.label}</div>
@@ -304,40 +310,56 @@ export function SectorReturns() {
     const saved = localStorage.getItem(KINGS_ONLY_STORAGE_KEY);
     return saved === null ? true : saved === "true";
   });
+  const [topN, setTopN] = useState<TopNOption>(() => {
+    const cached = readCachedJson<{ topN?: TopNOption }>(scopedCacheKey(TOP_N_STORAGE_PREFIX), {});
+    return cached.topN === "3" || cached.topN === "5" || cached.topN === "all" ? cached.topN : "all";
+  });
   const userToggledRef = useRef(false);
+
+  const persistSectorReturnPrefs = (nextKingsOnly: boolean, nextTopN: TopNOption) => {
+    try {
+      localStorage.setItem(KINGS_ONLY_STORAGE_KEY, String(nextKingsOnly));
+      writeCachedJson(scopedCacheKey(TOP_N_STORAGE_PREFIX), { kingsOnly: nextKingsOnly, topN: nextTopN });
+    } catch {
+      // Ignore storage quota errors
+    }
+    notifySaving("Saving...");
+    api
+      .saveSectorReturnsSettings({ kingsOnly: nextKingsOnly, topN: nextTopN, updatedAt: Date.now() })
+      .then(() => notifySaved("Saved"))
+      .catch(() => notifySaveError("Save failed"));
+  };
 
   const handleSetKingsOnly = (nextValue: boolean) => {
     userToggledRef.current = true;
     setKingsOnly(nextValue);
-    try {
-      localStorage.setItem(KINGS_ONLY_STORAGE_KEY, String(nextValue));
-    } catch {
-      // Ignore storage quota errors cleanly
-    }
-    api.saveScreenerSettings({ sectorReturnsKingsOnly: String(nextValue) }).catch(() => {
-      // Best-effort backend settings sync
-    });
+    persistSectorReturnPrefs(nextValue, topN);
+  };
+
+  const handleSetTopN = (nextTopN: TopNOption) => {
+    userToggledRef.current = true;
+    setTopN(nextTopN);
+    persistSectorReturnPrefs(kingsOnly, nextTopN);
   };
 
   useEffect(() => {
     let active = true;
     api
-      .screenerSettings()
+      .sectorReturnsSettings()
       .then((res) => {
         if (!active || userToggledRef.current) return;
-        const remoteVal = res?.settings?.sectorReturnsKingsOnly;
-        if (remoteVal === "true" || remoteVal === "false") {
-          const parsed = remoteVal === "true";
-          setKingsOnly(parsed);
-          try {
-            localStorage.setItem(KINGS_ONLY_STORAGE_KEY, remoteVal);
-          } catch {
-            // Ignore
-          }
+        const s = res?.settings;
+        if (s && typeof s.kingsOnly === "boolean") {
+          setKingsOnly(s.kingsOnly);
+          localStorage.setItem(KINGS_ONLY_STORAGE_KEY, String(s.kingsOnly));
+        }
+        if (s && (s.topN === "3" || s.topN === "5" || s.topN === "all")) {
+          setTopN(s.topN);
+          writeCachedJson(scopedCacheKey(TOP_N_STORAGE_PREFIX), { kingsOnly: s.kingsOnly, topN: s.topN });
         }
       })
       .catch(() => {
-        // Offline / localStorage-only mode still persists cleanly
+        // Fallback to localStorage cache cleanly when offline
       });
     return () => {
       active = false;
@@ -427,23 +449,39 @@ export function SectorReturns() {
           ))}
         </div>
 
-        <div className="sr-kings-switch" role="group" aria-label="Sector stock selection">
-          <button
-            type="button"
-            aria-pressed={kingsOnly}
-            className={kingsOnly ? "active" : ""}
-            onClick={() => handleSetKingsOnly(true)}
-          >
-            Kings only
-          </button>
-          <button
-            type="button"
-            aria-pressed={!kingsOnly}
-            className={!kingsOnly ? "active" : ""}
-            onClick={() => handleSetKingsOnly(false)}
-          >
-            All stocks
-          </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div className="sr-kings-switch" role="group" aria-label="Show top ranked sectors">
+            {(["3", "5", "all"] as TopNOption[]).map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                aria-pressed={topN === opt}
+                className={topN === opt ? "active" : ""}
+                onClick={() => handleSetTopN(opt)}
+              >
+                {opt === "all" ? "All" : `Top ${opt}`}
+              </button>
+            ))}
+          </div>
+
+          <div className="sr-kings-switch" role="group" aria-label="Sector stock selection">
+            <button
+              type="button"
+              aria-pressed={kingsOnly}
+              className={kingsOnly ? "active" : ""}
+              onClick={() => handleSetKingsOnly(true)}
+            >
+              Kings only
+            </button>
+            <button
+              type="button"
+              aria-pressed={!kingsOnly}
+              className={!kingsOnly ? "active" : ""}
+              onClick={() => handleSetKingsOnly(false)}
+            >
+              All stocks
+            </button>
+          </div>
         </div>
       </div>
 
@@ -477,6 +515,7 @@ export function SectorReturns() {
             selected={selected}
             onSelectTile={setSelected}
             kingsOnly={kingsOnly}
+            topN={topN}
           />
 
           {selected && (

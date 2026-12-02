@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BriefcaseBusiness,
+  Check,
   Crown,
   Filter,
   LayoutDashboard,
@@ -17,6 +18,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { formatNumber } from "./ui";
 import { api } from "../services/api";
 import { formatTimeHHMM, refreshMarketSchedule, useMarketSchedule, usePolling } from "../hooks/usePolling";
+import { useSaveBadge } from "../services/persistence";
 import type { MarketOverview, Stock } from "../types";
 
 const navItems = [
@@ -52,8 +54,23 @@ export function Layout() {
 
   const navigate = useNavigate();
   const location = useLocation();
+  const saveBadge = useSaveBadge();
 
   const isChartPage = location.pathname === "/chart" || location.pathname === "/market";
+
+  function renderSaveBadge(lightMode: boolean) {
+    if (saveBadge.status === "idle") return null;
+    return (
+      <span
+        className={`psa-save-pill ${lightMode ? "is-light" : "is-dark"} is-${saveBadge.status}`}
+        role="status"
+        aria-live="polite"
+      >
+        {saveBadge.status === "saved" && <Check size={11} />}
+        <span>{saveBadge.label || "Saved"}</span>
+      </span>
+    );
+  }
 
   const refreshHeader = useCallback(async () => {
     const nextSchedule = await refreshMarketSchedule(true);
@@ -297,6 +314,7 @@ export function Layout() {
           </nav>
 
           <div className="topbar-actions">
+            {renderSaveBadge(true)}
             <div
               className={`tv-status-pill ${statusPillOnline ? "online" : "offline"}`}
               title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}
@@ -367,6 +385,7 @@ export function Layout() {
 
         {/* Topbar right actions */}
         <div className="topbar-actions">
+          {renderSaveBadge(false)}
           <div
             className={`api-status ${statusPillOnline ? "online" : apiOnline === false || headerRefreshFailedAt ? "offline" : ""}`}
             title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}

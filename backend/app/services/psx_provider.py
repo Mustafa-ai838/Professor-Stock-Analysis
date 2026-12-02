@@ -836,6 +836,12 @@ class PSXLensProviderAdapter:
                 2 if term in s["symbol"].casefold() else 3,
                 s["symbol"]
             ))
+        if term and ("kse" in term or "100" in term or "index" in term):
+            try:
+                kse_item = self._kse100_quote_dict()
+                items.insert(0, kse_item)
+            except Exception:
+                pass
         return {
             "items": items[:limit] if limit else items,
             "data_source": self.source,
@@ -1047,6 +1053,14 @@ class PSXLensProviderAdapter:
             freshness_status = "LIVE"
             is_open = self._config.is_market_open_now()
 
+        if "KSE100" in missing:
+            try:
+                kse_q = self._kse100_quote_dict()
+                ordered_items.append(kse_q)
+                missing = [s for s in missing if s != "KSE100"]
+            except Exception:
+                pass
+
         return {
             "items": ordered_items,
             "missing_symbols": missing,
@@ -1060,7 +1074,193 @@ class PSXLensProviderAdapter:
             "cache_status": cache_status,
         }
 
+    @staticmethod
+    def _is_kse100(symbol: str) -> bool:
+        return symbol.strip().upper() in {"KSE100", "KSE-100"}
+
+    def _kse100_bundle(self) -> tuple[dict, CacheResult, dict, dict | None]:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_freshness = pool.submit(self.get_freshness)
+            f_index = pool.submit(
+                self._cached_payload,
+                "index:KSE100",
+                "quote",
+                "/v1/indices/KSE100",
+                None,
+                lambda value: _timestamp(value.get("ts")),
+            )
+            f_live = pool.submit(self._psx_live_summary)
+            freshness = f_freshness.result()
+            payload, result = f_index.result()
+            live = f_live.result()
+        return payload, result, freshness, live
+
+    def _kse100_quote_dict(self) -> dict:
+        payload, result, freshness, live = self._kse100_bundle()
+        value = _number(payload.get("value"))
+        change = _number(payload.get("change"))
+        change_pct = _number(payload.get("change_pct"))
+        range_1y = payload.get("range_1y") if isinstance(payload.get("range_1y"), dict) else {}
+        history_rows = payload.get("history") if isinstance(payload.get("history"), list) else []
+        closes = [
+            float(pt["value"])
+            for pt in history_rows
+            if isinstance(pt, dict) and _number(pt.get("value")) is not None
+        ]
+        indicators = calculate_indicators(closes)
+        updated_at = _timestamp(payload.get("ts"))
+        freshness_status = freshness.get("freshness_status", "DELAYED")
+        if result.cache_status == "STALE":
+            freshness_status = "STALE"
+
+        live_idx = live.get("indices", {}).get("KSE100") if isinstance(live, dict) and isinstance(live.get("indices"), dict) else None
+        if isinstance(live_idx, dict) and _number(live_idx.get("value")) is not None:
+            value = float(live_idx["value"])
+            if _number(live_idx.get("change")) is not None:
+                change = float(live_idx["change"])
+            if _number(live_idx.get("change_pct")) is not None:
+                change_pct = float(live_idx["change_pct"])
+            freshness_status = "LIVE"
+            updated_at = live.get("source_timestamp") or live.get("fetched_at") or updated_at
+
+        if value is None:
+            raise DataUnavailable("No valid PSX KSE-100 index value is available.")
+        if change_pct is None and change is not None and (value - change) > 0:
+            change_pct = round((change / (value - change)) * 100, 2)
+        prev_close = round(value - change, 2) if change is not None else value
+        return {
+            "symbol": "KSE100",
+            "name": "KSE-100 Index",
+            "sector": "Market Index",
+            "price": round(value, 2),
+            "change": round(change, 2) if change is not None else 0.0,
+            "change_pct": round(change_pct, 2) if change_pct is not None else 0.0,
+            "volume": None,
+            "market_cap": None,
+            "dividend_yield": None,
+            "pe_ratio": None,
+            "high_52w": _number(range_1y.get("high")),
+            "low_52w": _number(range_1y.get("low")),
+            "open": round(prev_close, 2),
+            "high": round(value, 2),
+            "low": round(value, 2),
+            "previous_close": round(prev_close, 2),
+            "rsi": indicators["latest_rsi"],
+            "sma20": indicators["latest_sma20"],
+            "trailing_12m_dps": None,
+            "company_description": "Benchmark free-float index tracking the top 100 companies on the Pakistan Stock Exchange (PSX).",
+            "company_website": "https://www.psx.com.pk",
+            "last_traded": live.get("session_date") if isinstance(live, dict) and live.get("session_date") else payload.get("as_of"),
+            "updated_at": updated_at,
+            "data_source": self.source,
+            "freshness_status": freshness_status,
+            "cache_status": result.cache_status,
+            "market_status": "MARKET OPEN" if self._config.is_market_open_now() else "MARKET CLOSED",
+        }
+
+    def _kse100_history(self, requested: str) -> dict:
+        payload, result, freshness, live = self._kse100_bundle()
+        updated_at = _timestamp(payload.get("ts"))
+        last_session = payload.get("as_of")
+        freshness_status = freshness.get("freshness_status", "DELAYED")
+        if result.cache_status == "STALE":
+            freshness_status = "STALE"
+
+        if requested in {"5M", "15M", "1H", "4H"}:
+            return {
+                "symbol": "KSE100",
+                "range": requested,
+                "items": [],
+                "omitted_bars": 0,
+                "no_data": True,
+                "message": "No data available for KSE-100",
+                "high_low_note": "Real intraday data is not available for KSE-100. Switch to 1D for verified daily KSE-100 index closes.",
+                "data_source": self.source,
+                "last_updated": updated_at,
+                "last_session": last_session,
+                "freshness_status": freshness_status,
+                "cache_status": result.cache_status,
+            }
+
+        history_rows = payload.get("history") if isinstance(payload.get("history"), list) else []
+        daily_items: list[dict] = []
+        seen_dates: set[str] = set()
+        for pt in history_rows:
+            if not isinstance(pt, dict):
+                continue
+            dt_str = str(pt.get("date") or "")[:10]
+            val = _number(pt.get("value"))
+            if not dt_str or val is None or dt_str in seen_dates:
+                continue
+            seen_dates.add(dt_str)
+            rounded = round(val, 2)
+            daily_items.append({
+                "timestamp": dt_str,
+                "open": rounded,
+                "high": rounded,
+                "low": rounded,
+                "close": rounded,
+                "volume": 0,
+            })
+
+        live_idx = live.get("indices", {}).get("KSE100") if isinstance(live, dict) and isinstance(live.get("indices"), dict) else None
+        live_date = str(live.get("session_date") or "")[:10] if isinstance(live, dict) else ""
+        if isinstance(live_idx, dict) and live_date and _number(live_idx.get("value")) is not None:
+            live_val = round(float(live_idx["value"]), 2)
+            updated_at = live.get("source_timestamp") or live.get("fetched_at") or updated_at
+            last_session = live_date
+            freshness_status = "LIVE"
+            existing = next((bar for bar in daily_items if bar["timestamp"] == live_date), None)
+            if existing is not None:
+                existing["open"] = live_val
+                existing["high"] = live_val
+                existing["low"] = live_val
+                existing["close"] = live_val
+            else:
+                daily_items.append({
+                    "timestamp": live_date,
+                    "open": live_val,
+                    "high": live_val,
+                    "low": live_val,
+                    "close": live_val,
+                    "volume": 0,
+                })
+
+        daily_items.sort(key=lambda b: b["timestamp"])
+        if requested == "1W":
+            items = self._aggregate_weekly(daily_items)
+        elif requested == "1M":
+            items = self._aggregate_monthly(daily_items)
+        elif requested == "3M":
+            items = self._aggregate_quarterly(daily_items)
+        elif requested == "1Y":
+            items = self._aggregate_yearly(daily_items)
+        else:
+            items = daily_items
+
+        no_data = len(items) == 0
+        return {
+            "symbol": "KSE100",
+            "range": requested,
+            "items": items,
+            "omitted_bars": 0,
+            "no_data": no_data,
+            "message": "No data available for KSE-100" if no_data else None,
+            "high_low_note": (
+                "Verified KSE-100 daily index closes from PSX Lens (index feed reports closing value only)."
+                if not no_data
+                else "No data available for KSE-100"
+            ),
+            "data_source": self.source,
+            "last_updated": updated_at,
+            "last_session": last_session,
+            "freshness_status": freshness_status,
+            "cache_status": result.cache_status,
+        }
+
     def stock_detail(self, symbol: str) -> dict:
+        if self._is_kse100(symbol):
+            return self._kse100_quote_dict()
         normalized = symbol.upper()
         with ThreadPoolExecutor(max_workers=3) as pool:
             f_freshness = pool.submit(self.get_freshness)
@@ -1357,6 +1557,8 @@ class PSXLensProviderAdapter:
         return points
 
     def history(self, symbol: str, requested: str) -> dict:
+        if self._is_kse100(symbol):
+            return self._kse100_history(requested)
         normalized = symbol.upper()
         limit_by_range: dict[str, int] = {
             "5M": 5,
