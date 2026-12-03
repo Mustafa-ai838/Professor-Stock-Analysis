@@ -3418,6 +3418,11 @@ select option { background: #0d1a2a; }
   font-variant-numeric: tabular-nums;
 }
 
+.tv-data-note {
+  color: #787b86;
+  font-size: 10px;
+}
+
 .tv-legend-pill {
   pointer-events: auto;
   display: inline-flex;

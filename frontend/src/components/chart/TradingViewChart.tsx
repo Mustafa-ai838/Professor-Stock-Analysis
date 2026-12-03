@@ -15,6 +15,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { PricePoint } from "../../types";
+import { isKse100Symbol } from "../../config/chartConfig";
 import { BandFillPrimitive } from "./BandFillPrimitive";
 import {
   computeBollingerBands,
@@ -136,6 +137,7 @@ export function TradingViewChart({
   }, [bars, isIntraday]);
 
   const { cleanBars, chartTimes } = normalizedData;
+  const isCloseOnlyIndex = isKse100Symbol(symbol);
 
   // Compute all indicator series arrays aligned 1:1 with cleanBars
   const computed = useMemo(() => {
@@ -293,15 +295,46 @@ export function TradingViewChart({
       0,
     );
 
-    candleSeries.setData(
-      cleanBars.map((b, i) => ({
-        time: chartTimes[i],
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      })),
-    );
+    if (isCloseOnlyIndex) {
+      candleSeries.setData(
+        cleanBars.map((bar, i) => ({
+          time: chartTimes[i],
+          open: bar.close,
+          high: bar.close,
+          low: bar.close,
+          close: bar.close,
+        })),
+      );
+      candleSeries.applyOptions({
+        visible: false,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      const closeSeries = chart.addSeries(
+        LineSeries,
+        {
+          color: "#2962ff",
+          lineWidth: 2,
+          priceLineVisible: true,
+          priceLineColor: "#2962ff",
+          priceLineStyle: LineStyle.Dashed,
+          lastValueVisible: true,
+          crosshairMarkerVisible: true,
+        },
+        0,
+      );
+      closeSeries.setData(cleanBars.map((bar, i) => ({ time: chartTimes[i], value: bar.close })));
+    } else {
+      candleSeries.setData(
+        cleanBars.map((b, i) => ({
+          time: chartTimes[i],
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        })),
+      );
+    }
     candleSeriesRef.current = candleSeries;
     setChartReady(true);
 
@@ -405,7 +438,7 @@ export function TradingViewChart({
     }
 
     // --- Volume Histogram (Overlaid at bottom of Pane 0, like TradingView) ---
-    if (indicators.volume.enabled) {
+    if (indicators.volume.enabled && !isCloseOnlyIndex) {
       const vCfg = indicators.volume;
       const volSeries = chart.addSeries(
         HistogramSeries,
@@ -701,18 +734,29 @@ export function TradingViewChart({
       <div className="tv-legend-stack">
         {activeReadout && (
           <div className="tv-ohlc-bar">
-            <span>
-              O <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.open.toFixed(2)}</b>
-            </span>
-            <span>
-              H <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.high.toFixed(2)}</b>
-            </span>
-            <span>
-              L <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.low.toFixed(2)}</b>
-            </span>
-            <span>
-              C <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.close.toFixed(2)}</b>
-            </span>
+            {isCloseOnlyIndex ? (
+              <>
+                <span>
+                  Close <b className={activeReadout.change >= 0 ? "tv-up" : "tv-down"}>{activeReadout.close.toFixed(2)}</b>
+                </span>
+                <span className="tv-data-note">Index feed has closes only; OHLC and volume are unavailable.</span>
+              </>
+            ) : (
+              <>
+                <span>
+                  O <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.open.toFixed(2)}</b>
+                </span>
+                <span>
+                  H <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.high.toFixed(2)}</b>
+                </span>
+                <span>
+                  L <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.low.toFixed(2)}</b>
+                </span>
+                <span>
+                  C <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.close.toFixed(2)}</b>
+                </span>
+              </>
+            )}
             <span className={activeReadout.change >= 0 ? "tv-up" : "tv-down"}>
               {activeReadout.change >= 0 ? "+" : ""}
               {activeReadout.change.toFixed(2)} ({activeReadout.changePct >= 0 ? "+" : ""}
@@ -722,7 +766,7 @@ export function TradingViewChart({
         )}
 
         {/* Volume Legend Pill (Pane 0 overlaid at bottom) */}
-        {indicators.volume.enabled && (
+        {indicators.volume.enabled && !isCloseOnlyIndex && (
           <div className={`tv-legend-pill ${!indicators.volume.visible ? "muted" : ""}`}>
             <button
               type="button"
