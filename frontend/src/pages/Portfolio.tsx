@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { BriefcaseBusiness, Plus, Trash2 } from "lucide-react";
+import { BriefcaseBusiness, Download, Plus, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { DataFreshness, ErrorState, formatCompact, formatNumber, LoadingState, MetricCard, PageHeading, Panel } from "../components/ui";
 import { api } from "../services/api";
 import type { Stock } from "../types";
+import { downloadCsv } from "../services/csv";
 
 type Holding = Stock & { shares: number; average_cost: number; invested: number; current_value: number };
 
@@ -51,7 +52,34 @@ export function Portfolio() {
 
   return (
     <>
-      <PageHeading title="My Portfolio" description="Track saved positions using the same delayed PSX Lens quotes as other pages." />
+      <PageHeading
+        title="My Portfolio"
+        description="Track saved positions using the same delayed PSX Lens quotes as other pages."
+        action={
+          <button
+            type="button"
+            className="button"
+            disabled={items.length === 0}
+            onClick={() => downloadCsv(
+              "professor-stocks-portfolio.csv",
+              ["Symbol", "Company", "Sector", "Shares", "Average Cost", "Price", "Invested", "Current Value", "Profit/Loss"],
+              items.map((item) => [
+                item.symbol,
+                item.name,
+                item.sector,
+                item.shares,
+                item.average_cost,
+                item.price,
+                item.invested,
+                item.current_value,
+                item.current_value - item.invested,
+              ]),
+            )}
+          >
+            <Download size={15} /> Export CSV
+          </button>
+        }
+      />
       <DataFreshness source={dataSource} status={error && items.length ? "STALE" : error ? "DATA UNAVAILABLE" : freshnessStatus} lastUpdated={lastUpdated} />
       {message && <div className="success-message">{message}</div>}
       {error && <ErrorState message={error} />}

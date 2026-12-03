@@ -17,6 +17,7 @@ SNAPSHOT_OVERVIEW = "market_overview"
 SNAPSHOT_QUOTES = "batch_quotes"
 SNAPSHOT_STOCKS = "stocks_catalog"
 SNAPSHOT_SECTOR_RETURNS_LIVE = "sector_returns_live"
+SNAPSHOT_SCREENER_RAW = "screener_tf_raw"
 
 JOB_LIVE_PRICE = "live_price_update"
 JOB_DAILY_UPDATE = "daily_update"

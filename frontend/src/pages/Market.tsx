@@ -14,6 +14,7 @@ import {
 import { notifySaveError, notifySaved, notifySaving, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail, WatchlistGroup } from "../types";
 import { formatDataUnavailableLabel, formatMarketClosedLabel, formatNumber, LoadingState } from "../components/ui";
+import { matchesSectorFilter } from "../config/sectorMapping";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 
 const TradingViewChart = lazy(() =>
@@ -32,6 +33,16 @@ import {
 const TIMEFRAMES = ["5m", "15m", "1H", "4H", "1D", "1W", "1M", "3M", "1Y"] as const;
 const ALL_SECTOR_OPTIONS = [
   "Any Sector",
+  "Materials",
+  "Consumer Discretionary",
+  "Textile",
+  "Energy",
+  "Financials",
+  "Consumer Staples",
+  "Health Care",
+  "Industrials",
+  "Utilities",
+  "Real Estate",
   "Automobile Assembler",
   "Automobile Parts & Accessories",
   "Banks",
@@ -72,72 +83,7 @@ const MA_PRESETS = [
 ];
 
 function matchesWatchlistSector(stockSector: string, filter: string): boolean {
-  if (filter === "All" || filter === "Any Sector") return true;
-  const s = (stockSector || "").toLowerCase().trim();
-  switch (filter) {
-    case "Banks":
-      return s.includes("commercial bank") || s === "banking" || s.includes("microfinance bank");
-    case "Automobile Assembler":
-      return s.includes("automobile assembler");
-    case "Automobile Parts & Accessories":
-      return s.includes("automobile parts");
-    case "Cement":
-      return s.includes("cement");
-    case "Chemicals":
-      return s === "chemical" || s.includes("chemical");
-    case "E&P":
-      return s.includes("oil & gas exploration");
-    case "Fertilizer":
-      return s.includes("fertilizer");
-    case "Food & Personal Care Products":
-      return s.includes("food");
-    case "Glass & Ceramics":
-      return s.includes("glass");
-    case "Insurance":
-      return s.includes("insurance");
-    case "Inv. Banks / Inv. Cos. / Securities":
-      return s.includes("inv. bank") || s.includes("securities");
-    case "Leather & Tanneries":
-      return s.includes("leather");
-    case "Miscellaneous":
-      return s.includes("miscellaneous");
-    case "Oil & Gas":
-      return s.includes("oil") || s.includes("gas") || s.includes("refinery");
-    case "Oil & Gas Marketing Companies":
-      return s.includes("oil & gas marketing");
-    case "Paper & Board":
-      return s.includes("paper");
-    case "Pharmaceuticals":
-      return s.includes("pharma");
-    case "Power Generation & Distribution":
-      return s.includes("power");
-    case "Property":
-      return s.includes("property");
-    case "Refinery":
-      return s.includes("refinery");
-    case "Sugar & Allied Industries":
-      return s.includes("sugar");
-    case "Synthetic & Rayon":
-      return s.includes("synthetic");
-    case "Technology & Communication":
-      return s.includes("technology") || s.includes("communication");
-    case "Textile Composite":
-      return s.includes("textile composite");
-    case "Textile Spinning":
-      return s.includes("textile spinning");
-    case "Textile Weaving":
-      return s.includes("textile weaving");
-    case "Tobacco":
-      return s.includes("tobacco");
-    case "Transport":
-      return s.includes("transport");
-    case "Vanaspati & Allied Industries":
-      return s.includes("vanaspati");
-    case "Woollen":
-      return s.includes("woollen");
-    default:
-      return s.includes(filter.toLowerCase());
-  }
+  return matchesSectorFilter(stockSector, filter);
 }
 
 function getFirstActiveSettingsTarget(ind: ChartIndicatorsState): SettingsTarget | null {

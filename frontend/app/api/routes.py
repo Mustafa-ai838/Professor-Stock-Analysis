@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import secrets
 from datetime import datetime, timezone
@@ -65,6 +66,7 @@ from ..services.market_state import (
     JOB_LIVE_PRICE,
     SNAPSHOT_OVERVIEW,
     SNAPSHOT_QUOTES,
+    SNAPSHOT_SCREENER_RAW,
     SNAPSHOT_SECTOR_RETURNS_LIVE,
     SNAPSHOT_STOCKS,
     get_job_statuses,
@@ -75,6 +77,8 @@ from ..services.market_state import (
     utc_now_iso,
 )
 from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
+from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe_metrics_map, hydrate_tf_cache_from_snapshot
+from ..services.sector_mapping import gics_sector_for, matches_sector_filter
 from ..services.sector_returns import _extract_bundle_overlay, get_sector_returns_payload
 from ..services.user_settings import (
     CURRENT_SETTINGS_VERSION,
@@ -936,16 +940,54 @@ def screen(
     }
     if _uses_psx_lens():
         try:
-            return provider.screen(filters)
-        except DataUnavailable as error:
+            saved_tf_raw = load_market_snapshot(db, SNAPSHOT_SCREENER_RAW)
+            if saved_tf_raw is not None:
+                hydrate_tf_cache_from_snapshot(saved_tf_raw)
+            payload = provider.screen(filters)
+            raw_snap = export_raw_tf_snapshot()
+            if raw_snap is not None and (
+                saved_tf_raw is None
+                or saved_tf_raw.get("session_date") != raw_snap.get("session_date")
+            ):
+                save_market_snapshot(
+                    db,
+                    SNAPSHOT_SCREENER_RAW,
+                    raw_snap,
+                    as_of=raw_snap.get("session_date"),
+                    source=provider.source,
+                )
+            return payload
+        except (DataUnavailable, ProviderUnavailable) as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+
+    def _period_closes_weekly(rows: list) -> list[float]:
+        weekly_map: dict[tuple[int, int], float] = {}
+        order_keys: list[tuple[int, int]] = []
+        for row in rows:
+            iso = row.timestamp.isocalendar()
+            key = (iso.year, iso.week)
+            if key not in weekly_map:
+                order_keys.append(key)
+            weekly_map[key] = row.close
+        return [weekly_map[k] for k in order_keys]
+
+    def _period_closes_monthly(rows: list) -> list[float]:
+        monthly_map: dict[tuple[int, int], float] = {}
+        order_keys: list[tuple[int, int]] = []
+        for row in rows:
+            key = (row.timestamp.year, row.timestamp.month)
+            if key not in monthly_map:
+                order_keys.append(key)
+            monthly_map[key] = row.close
+        return [monthly_map[k] for k in order_keys]
 
     def load_screen():
         stocks = db.scalars(select(Stock).options(joinedload(Stock.sector))).all()
         all_sectors = sorted({stock.sector.name for stock in stocks if stock.sector and stock.sector.name})
         result = []
         for stock in stocks:
-            if sector not in {"All Sectors", "Any Sector"} and stock.sector.name != sector:
+            sec_name = stock.sector.name if stock.sector else "Unknown"
+            if sector not in {"All Sectors", "Any Sector"} and not matches_sector_filter(sec_name, sector):
                 continue
             if symbol and symbol.upper() not in stock.symbol and symbol.upper() not in stock.name.upper():
                 continue
@@ -956,8 +998,8 @@ def screen(
             closes = [row.close for row in history_rows]
             volumes = [row.volume for row in history_rows]
             daily = _rsi(closes)
-            weekly = _rsi([sum(closes[index:index + 5]) / 5 for index in range(0, len(closes) - 4, 5)])
-            monthly = _rsi([sum(closes[index:index + 21]) / 21 for index in range(0, len(closes) - 20, 21)])
+            weekly = _rsi(_period_closes_weekly(history_rows))
+            monthly = _rsi(_period_closes_monthly(history_rows))
 
             daily_price = round(stock.price, 2)
             weekly_price = round(sum(closes[-5:]) / len(closes[-5:]), 2) if closes else daily_price
@@ -1016,6 +1058,7 @@ def screen(
 
             result.append({
                 **_stock_dict(stock),
+                "gics_sector": gics_sector_for(sec_name),
                 "price": active_price,
                 "spot_price": daily_price,
                 "daily_price": daily_price,
@@ -1045,6 +1088,7 @@ def screen(
             "total": len(result),
             "timeframe": timeframe_norm,
             "sectors": all_sectors,
+            "gics_sectors": sorted({gics_sector_for(sec) for sec in all_sectors}),
             "data_source": provider.source,
             "last_updated": _latest_updated(stocks),
         }
@@ -2102,6 +2146,14 @@ def export_user_data(
     holdings = db.scalars(
         select(PortfolioHolding).options(joinedload(PortfolioHolding.stock)).where(PortfolioHolding.user_id == user.id)
     ).all()
+    notes = db.scalars(
+        select(StockNote).where(StockNote.user_id == user.id).order_by(StockNote.symbol)
+    ).all()
+    drawings = db.scalars(
+        select(ChartDrawingDocument)
+        .where(ChartDrawingDocument.user_id == user.id)
+        .order_by(ChartDrawingDocument.symbol)
+    ).all()
     db_favs = [w.stock.symbol.upper() for w in wl_rows if w.stock and w.is_favorite]
     pref_payload = build_migrated_preference_payload(pref, db_favs)
     return {
@@ -2127,6 +2179,14 @@ def export_user_data(
         "portfolio": [
             {"symbol": h.stock.symbol.upper(), "shares": h.shares, "average_cost": h.average_cost}
             for h in holdings if h.stock
+        ],
+        "stock_notes": [
+            {"symbol": note.symbol.upper(), "text": note.text, "updated_at": _utc_iso(note.updated_at)}
+            for note in notes
+        ],
+        "chart_drawings": [
+            {"symbol": drawing.symbol.upper(), **json.loads(drawing.document_json)}
+            for drawing in drawings
         ],
     }
 
@@ -2186,11 +2246,7 @@ def import_user_data(
 
     if payload.watchlist is not None:
         pref.watchlist_seeded = True
-        default_sector = db.scalar(select(Sector).limit(1))
-        if default_sector is None:
-            default_sector = Sector(name="Miscellaneous")
-            db.add(default_sector)
-            db.flush()
+        seen_watchlist_symbols: set[str] = set()
         for entry in payload.watchlist:
             if isinstance(entry, str):
                 sym, is_fav = entry.strip().upper(), False
@@ -2203,20 +2259,24 @@ def import_user_data(
                 continue
             if is_fav:
                 fav_stock_set.add(sym)
+            if sym in seen_watchlist_symbols:
+                continue
+            seen_watchlist_symbols.add(sym)
             st = db.scalar(select(Stock).where(Stock.symbol == sym))
             if st is None and _uses_psx_lens():
                 try:
                     st = _persist_provider_stock(db, provider.stock_detail(sym))
-                except Exception:
-                    st = Stock(symbol=sym, name=sym, sector=default_sector, price=0.0, change_pct=0.0, volume=0, market_cap=0, dividend_yield=0.0, updated_at=utc_now())
-                    db.add(st)
-                    db.flush()
-            if st is not None:
-                wl = db.scalar(select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == st.id))
-                if wl is None:
-                    db.add(WatchlistStock(user_id=user.id, stock_id=st.id, is_favorite=(sym in fav_stock_set)))
-                elif sym in fav_stock_set:
-                    wl.is_favorite = True
+                except ProviderNotFound as error:
+                    raise HTTPException(status_code=422, detail=f"Stock {sym} is not available in the market data source; backup was not imported.") from error
+                except (DataUnavailable, ProviderUnavailable) as error:
+                    raise HTTPException(status_code=503, detail=f"Could not validate stock {sym}; backup was not imported.") from error
+            if st is None:
+                raise HTTPException(status_code=422, detail=f"Stock {sym} is not in this database; backup was not imported.")
+            wl = db.scalar(select(WatchlistStock).where(WatchlistStock.user_id == user.id, WatchlistStock.stock_id == st.id))
+            if wl is None:
+                db.add(WatchlistStock(user_id=user.id, stock_id=st.id, is_favorite=(sym in fav_stock_set)))
+            elif sym in fav_stock_set:
+                wl.is_favorite = True
 
     pref.favorite_stocks_json = json.dumps(sorted(fav_stock_set))
 
@@ -2253,7 +2313,7 @@ def import_user_data(
                 price_val = float(al.get("target_price"))
             except (TypeError, ValueError):
                 continue
-            if price_val <= 0 or (sym, cond, price_val) in existing_alerts:
+            if not sym or not math.isfinite(price_val) or price_val <= 0 or (sym, cond, price_val) in existing_alerts:
                 continue
             db.add(PriceAlert(
                 user_id=user.id,
@@ -2263,6 +2323,126 @@ def import_user_data(
                 note=al.get("note") if isinstance(al.get("note"), str) else None,
                 is_active=bool(al.get("is_active", True)),
             ))
+            existing_alerts.add((sym, cond, price_val))
+
+    if payload.portfolio is not None:
+        seen_portfolio_symbols: set[str] = set()
+        for holding in payload.portfolio:
+            if not isinstance(holding, dict) or not isinstance(holding.get("symbol"), str):
+                raise HTTPException(status_code=422, detail="A portfolio holding is invalid.")
+            symbol = holding["symbol"].strip().upper()
+            try:
+                shares = float(holding.get("shares"))
+                average_cost = float(holding.get("average_cost"))
+            except (TypeError, ValueError) as error:
+                raise HTTPException(status_code=422, detail=f"Portfolio holding {symbol} has invalid quantities.") from error
+            if not symbol or not math.isfinite(shares) or not math.isfinite(average_cost) or shares <= 0 or average_cost <= 0:
+                raise HTTPException(status_code=422, detail=f"Portfolio holding {symbol} has invalid quantities.")
+            if symbol in seen_portfolio_symbols:
+                continue
+            seen_portfolio_symbols.add(symbol)
+            stock = db.scalar(select(Stock).where(Stock.symbol == symbol))
+            if stock is None and _uses_psx_lens():
+                try:
+                    stock = _persist_provider_stock(db, provider.stock_detail(symbol))
+                except ProviderNotFound as error:
+                    raise HTTPException(status_code=422, detail=f"Portfolio stock {symbol} is not in this market data source; no stock data was created.") from error
+                except (DataUnavailable, ProviderUnavailable) as error:
+                    raise HTTPException(status_code=503, detail=f"Could not validate portfolio stock {symbol}; backup was not imported.") from error
+            if stock is None:
+                raise HTTPException(status_code=422, detail=f"Portfolio stock {symbol} is not in this database; no stock data was created.")
+            existing_holding = db.scalar(
+                select(PortfolioHolding).where(
+                    PortfolioHolding.user_id == user.id,
+                    PortfolioHolding.stock_id == stock.id,
+                )
+            )
+            if existing_holding is None:
+                db.add(PortfolioHolding(
+                    user_id=user.id,
+                    stock_id=stock.id,
+                    shares=shares,
+                    average_cost=average_cost,
+                ))
+
+    if payload.stock_notes is not None:
+        seen_note_symbols: set[str] = set()
+        for note_data in payload.stock_notes:
+            if not isinstance(note_data, dict) or not isinstance(note_data.get("symbol"), str):
+                raise HTTPException(status_code=422, detail="A stock note is invalid.")
+            symbol = note_data["symbol"].strip().upper()
+            note_text = note_data.get("text")
+            if not symbol or not isinstance(note_text, str) or len(note_text) > 500_000:
+                raise HTTPException(status_code=422, detail=f"Stock note {symbol or '(unknown)'} is invalid.")
+            if symbol in seen_note_symbols:
+                continue
+            seen_note_symbols.add(symbol)
+            note = db.scalar(select(StockNote).where(StockNote.user_id == user.id, StockNote.symbol == symbol))
+            if note is None:
+                db.add(StockNote(user_id=user.id, symbol=symbol, text=note_text))
+
+    if payload.chart_drawings is not None:
+        seen_drawing_symbols: set[str] = set()
+        for drawing_data in payload.chart_drawings:
+            if not isinstance(drawing_data, dict) or not isinstance(drawing_data.get("symbol"), str):
+                raise HTTPException(status_code=422, detail="A chart drawing document is invalid.")
+            symbol = drawing_data["symbol"].strip().upper()
+            drawings_list = drawing_data.get("drawings")
+            hidden = drawing_data.get("hidden", False)
+            if not symbol or not isinstance(drawings_list, list) or len(drawings_list) > 500 or not isinstance(hidden, bool):
+                raise HTTPException(status_code=422, detail=f"Chart drawings for {symbol or '(unknown)'} are invalid.")
+            if symbol in seen_drawing_symbols:
+                continue
+            seen_drawing_symbols.add(symbol)
+            if not all(isinstance(drawing, dict) for drawing in drawings_list):
+                raise HTTPException(status_code=422, detail=f"Chart drawings for {symbol} contain an invalid drawing.")
+            try:
+                document_json = json.dumps(
+                    {"drawings": drawings_list, "hidden": hidden},
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+            except (TypeError, ValueError) as error:
+                raise HTTPException(status_code=422, detail=f"Chart drawings for {symbol} contain invalid values.") from error
+            if len(document_json) > 2_000_000:
+                raise HTTPException(status_code=413, detail=f"Chart drawings for {symbol} exceed the 2 MB limit.")
+            document = db.scalar(
+                select(ChartDrawingDocument).where(
+                    ChartDrawingDocument.user_id == user.id,
+                    ChartDrawingDocument.symbol == symbol,
+                )
+            )
+            if document is None:
+                db.add(ChartDrawingDocument(user_id=user.id, symbol=symbol, document_json=document_json))
+            else:
+                existing_document = json.loads(document.document_json)
+                existing_items = existing_document.get("drawings", [])
+                if not isinstance(existing_items, list):
+                    raise HTTPException(status_code=500, detail=f"Saved chart drawings for {symbol} are invalid.")
+                known_ids = {
+                    item.get("id")
+                    for item in existing_items
+                    if isinstance(item, dict) and isinstance(item.get("id"), str)
+                }
+                combined = list(existing_items)
+                for item in drawings_list:
+                    if isinstance(item, dict) and isinstance(item.get("id"), str):
+                        if item["id"] in known_ids:
+                            continue
+                        known_ids.add(item["id"])
+                    combined.append(item)
+                merged_json = json.dumps(
+                    {
+                        "drawings": combined,
+                        "hidden": bool(existing_document.get("hidden", False)) or hidden,
+                    },
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                if len(merged_json) > 2_000_000:
+                    raise HTTPException(status_code=413, detail=f"Combined chart drawings for {symbol} exceed the 2 MB limit.")
+                document.document_json = merged_json
+                document.updated_at = utc_now()
 
     pref.settings_version = CURRENT_SETTINGS_VERSION
     pref.updated_at = utc_now()
@@ -2437,6 +2617,7 @@ def cron_daily_update(
         errors.append(f"stocks: {err}")
 
     overlay_doc: dict[str, Any] | None = load_market_snapshot(db, SNAPSHOT_SECTOR_RETURNS_LIVE)
+    bundle: dict[str, Any] | None = None
     try:
         bundle = provider._market_bundle()
         if isinstance(bundle, dict):
@@ -2456,6 +2637,21 @@ def cron_daily_update(
                 )
     except Exception as err:
         errors.append(f"bundle: {err}")
+
+    if isinstance(bundle, dict) and isinstance(bundle.get("stocks"), list):
+        try:
+            get_timeframe_metrics_map(bundle["stocks"], blocking=True)
+            raw_snap = export_raw_tf_snapshot()
+            if raw_snap is not None:
+                save_market_snapshot(
+                    db,
+                    SNAPSHOT_SCREENER_RAW,
+                    raw_snap,
+                    as_of=raw_snap.get("session_date"),
+                    source=provider.source,
+                )
+        except Exception as err:
+            errors.append(f"screener_tf: {err}")
 
     sr_payload = get_sector_returns_payload(
         provider=provider,

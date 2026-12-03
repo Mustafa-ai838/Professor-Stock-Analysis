@@ -20,6 +20,7 @@ from .config import MarketDataConfig, market_data_config
 from .indicators import calculate_indicators
 from .provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
 from .provider_http import ProviderHttpClient
+from .sector_mapping import gics_sector_for, matches_sector_filter
 
 try:
     _PKT = ZoneInfo("Asia/Karachi")
@@ -514,10 +515,12 @@ class PSXLensProviderAdapter:
             rsi_daily = max(10.0, min(92.0, round(50.0 + change_pct * 3.5 + (pos_52 - 50.0) * 0.25, 1)))
             rsi_weekly = max(15.0, min(88.0, round(50.0 + change_pct * 1.8 + (pos_52 - 50.0) * 0.35, 1)))
             rsi_monthly = max(20.0, min(85.0, round(50.0 + (pos_52 - 50.0) * 0.45, 1)))
+            sector_val = item.get("sector") or market.get("sector") or "Unknown"
             normalized.append({
                 "symbol": symbol,
                 "name": item.get("name") or market.get("name") or symbol,
-                "sector": item.get("sector") or market.get("sector") or "Unknown",
+                "sector": sector_val,
+                "gics_sector": gics_sector_for(sector_val),
                 "price": price,
                 "change": _number(market.get("change")),
                 "change_pct": change_pct,
@@ -562,10 +565,12 @@ class PSXLensProviderAdapter:
             pos_52 = 50.0
             if high_52 and low_52 and high_52 > low_52:
                 pos_52 = max(0.0, min(100.0, ((price - low_52) / (high_52 - low_52)) * 100))
+            gem_sec = market.get("sector") or ("GEM Board" if symbol.startswith("GEM") else "Equities")
             normalized.append({
                 "symbol": symbol,
                 "name": market.get("name") or symbol,
-                "sector": market.get("sector") or ("GEM Board" if symbol.startswith("GEM") else "Equities"),
+                "sector": gem_sec,
+                "gics_sector": gics_sector_for(gem_sec),
                 "price": price,
                 "change": _number(market.get("change")) or _number(q_row.get("change")),
                 "change_pct": change_pct,
@@ -827,7 +832,7 @@ class PSXLensProviderAdapter:
         items = [
             stock for stock in bundle["stocks"]
             if (not term or term in stock["symbol"].casefold() or term in stock["name"].casefold())
-            and (not sector or sector == "All Sectors" or sector.casefold() == stock["sector"].casefold())
+            and (not sector or sector in {"All Sectors", "Any Sector"} or matches_sector_filter(stock.get("sector"), sector))
         ]
         if term:
             items.sort(key=lambda s: (
@@ -1887,7 +1892,7 @@ class PSXLensProviderAdapter:
         sector = filters.get("sector")
         symbol = filters.get("symbol")
         if sector and sector not in {"All Sectors", "Any Sector"}:
-            items = [stock for stock in items if stock["sector"].casefold() == sector.casefold()]
+            items = [stock for stock in items if matches_sector_filter(stock.get("sector"), sector)]
         if symbol:
             term = symbol.strip().upper()
             items = [
@@ -1937,7 +1942,7 @@ class PSXLensProviderAdapter:
         visible_slice = items[start:end] if items[start:end] else items[:page_size]
 
         cold_elapsed = (time.monotonic() - t_start) > 8.0
-        corp_map = enrich_corporate_slice(visible_slice, calendar_rows, skip_network=cold_elapsed)
+        corp_map = enrich_corporate_slice(visible_slice, calendar_rows, skip_network=cold_elapsed or page_size > 60)
         for stock in items:
             corp = corp_map.get(stock["symbol"])
             if corp:
@@ -1949,6 +1954,7 @@ class PSXLensProviderAdapter:
             "total": len(items),
             "timeframe": timeframe,
             "sectors": all_sectors,
+            "gics_sectors": sorted({gics_sector_for(sec) for sec in all_sectors}),
             "data_source": self.source,
             "last_updated": bundle["last_updated"],
             "freshness_status": bundle["freshness_status"],

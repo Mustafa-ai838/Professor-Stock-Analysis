@@ -1,12 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, FolderPlus, Plus, Search, Star, Trash2 } from "lucide-react";
+import { Bell, CloudUpload, Download, FolderPlus, Pencil, Plus, Search, Star, Trash2 } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
 import type { BatchQuoteItem, PriceAlertItem, Stock, WatchlistGroup } from "../types";
 import { DataFreshness, ErrorState, LoadingState, PageHeading, Panel, StockTable, formatNumber } from "../components/ui";
 import { formatTimeHHMM, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
+import { downloadCsv } from "../services/csv";
+import { readLocalRecord, writeLocalRecord } from "../services/localPersistence";
 
 type WatchlistRow = Stock & { unsaved?: boolean };
+
+function isCachedStock(value: unknown): value is WatchlistRow {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("symbol" in value) ||
+    !("name" in value) ||
+    !("sector" in value) ||
+    !("price" in value) ||
+    !("change_pct" in value) ||
+    !("data_source" in value)
+  ) return false;
+  return typeof value.symbol === "string" &&
+    typeof value.name === "string" &&
+    typeof value.sector === "string" &&
+    typeof value.price === "number" &&
+    typeof value.change_pct === "number" &&
+    typeof value.data_source === "string";
+}
 
 export function Watchlist() {
   const schedule = useMarketSchedule();
@@ -23,6 +44,8 @@ export function Watchlist() {
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
+  const [catalogStocks, setCatalogStocks] = useState<Stock[]>([]);
+  const [localOnly, setLocalOnly] = useState(false);
   const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
   const [alertSymbol, setAlertSymbol] = useState("");
   const [alertCondition, setAlertCondition] = useState<"above" | "below">("above");
@@ -44,7 +67,7 @@ export function Watchlist() {
     try {
       const [data, grpRes, alertRes, favRes] = await Promise.all([
         api.watchlist(),
-        api.watchlistGroups().catch(() => ({ items: [] as WatchlistGroup[] })),
+        api.watchlistGroups().catch(() => ({ items: [] as WatchlistGroup[], local_only: false })),
         api.alerts().catch(() => ({ items: [] as PriceAlertItem[] })),
         api.favorites().catch(() => ({ favorite_sectors: [] as string[], favorite_stocks: [] as string[] })),
       ]);
@@ -66,6 +89,7 @@ export function Watchlist() {
       setLastUpdated(data.last_updated ?? new Date().toISOString());
       setFreshnessStatus(data.freshness_status ?? "DELAYED");
       setDataSource(data.data_source);
+      setLocalOnly(Boolean(data.local_only || grpRes.local_only));
       setError("");
       setRefreshError("");
     } catch (cause) {
@@ -109,6 +133,20 @@ export function Watchlist() {
     api.stocks(query.trim()).then((data) => { if (active) setSuggestions(data.items.slice(0, 5)); }).catch((cause: Error) => { if (active) setError(cause.message); });
     return () => { active = false; };
   }, [query]);
+  useEffect(() => {
+    if (selectedGroupId === null) return;
+    let active = true;
+    api.stocks("", "", 1000)
+      .then((result) => {
+        if (active) setCatalogStocks(result.items);
+      })
+      .catch((cause: Error) => {
+        if (active) setError(`Could not load catalog stocks for this group: ${cause.message}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedGroupId]);
   const sectors = useMemo(() => {
     const base = Array.from(new Set(stocks.map((stock) => stock.sector))).sort();
     const favSet = new Set(favoriteSectors);
@@ -122,14 +160,24 @@ export function Watchlist() {
 
   const visibleStocks = useMemo(() => {
     const groupSyms = activeGroup ? new Set(activeGroup.symbols.map((s) => s.toUpperCase())) : null;
-    const filtered = stocks.filter((stock) => {
+    const sourceStocks = activeGroup
+      ? Array.from(groupSyms ?? []).map((symbol) =>
+          stocks.find((stock) => stock.symbol.toUpperCase() === symbol) ??
+          catalogStocks.find((stock) => stock.symbol.toUpperCase() === symbol),
+        ).filter((stock): stock is Stock => Boolean(stock))
+      : stocks;
+    const filtered = sourceStocks.filter((stock) => {
       if (sector !== "All Sectors" && stock.sector !== sector) return false;
       if (starredOnly && !stock.is_favorite) return false;
       if (groupSyms && !groupSyms.has(stock.symbol.toUpperCase())) return false;
       return true;
     });
     return [...filtered].sort((a, b) => Number(Boolean(b.is_favorite)) - Number(Boolean(a.is_favorite)));
-  }, [stocks, sector, starredOnly, activeGroup]);
+  }, [stocks, catalogStocks, sector, starredOnly, activeGroup]);
+  const unsavedSymbols = useMemo(
+    () => new Set(stocks.filter((stock) => stock.unsaved).map((stock) => stock.symbol.toUpperCase())),
+    [stocks],
+  );
 
   async function toggleStockStar(sym: string, current: boolean) {
     const upper = sym.toUpperCase();
@@ -167,7 +215,8 @@ export function Watchlist() {
       setGroups((prev) => [...prev, res.item]);
       setSelectedGroupId(res.item.id);
       setNewGroupName("");
-      notifySaved("Saved");
+      setLocalOnly((value) => value || Boolean(res.local_only));
+      notifySaved(res.local_only ? "Saved on this device" : "Saved");
       setMessage(res.message);
     } catch (err) {
       notifySaveError("Save failed");
@@ -178,13 +227,31 @@ export function Watchlist() {
   async function handleDeleteGroup(groupId: number) {
     notifySaving("Saving...");
     try {
-      await api.deleteWatchlistGroup(groupId);
+      const res = await api.deleteWatchlistGroup(groupId);
       setGroups((prev) => prev.filter((g) => g.id !== groupId));
       if (selectedGroupId === groupId) setSelectedGroupId(null);
-      notifySaved("Saved");
+      setLocalOnly((value) => value || Boolean(res.local_only));
+      notifySaved(res.local_only ? "Updated on this device" : "Saved");
+      if (res.local_only) setMessage(res.message);
     } catch (err) {
       notifySaveError("Save failed");
       setError(err instanceof Error ? err.message : "Could not delete group.");
+    }
+  }
+
+  async function handleRenameGroup(group: WatchlistGroup) {
+    const name = window.prompt("Rename watchlist group", group.name)?.trim();
+    if (!name || name === group.name) return;
+    notifySaving("Saving...");
+    try {
+      const res = await api.updateWatchlistGroup(group.id, { name });
+      setGroups((prev) => prev.map((item) => item.id === group.id ? res.item : item));
+      setLocalOnly((value) => value || Boolean(res.local_only));
+      notifySaved(res.local_only ? "Saved on this device" : "Saved");
+      setMessage(res.message);
+    } catch (cause) {
+      notifySaveError("Save failed");
+      setError(cause instanceof Error ? cause.message : "Could not rename this group.");
     }
   }
 
@@ -197,7 +264,9 @@ export function Watchlist() {
         ? await api.removeStockFromWatchlistGroup(group.id, upper)
         : await api.addStockToWatchlistGroup(group.id, upper);
       setGroups((prev) => prev.map((g) => (g.id === group.id ? res.item : g)));
-      notifySaved("Saved");
+      setLocalOnly((value) => value || Boolean(res.local_only));
+      setMessage(res.message);
+      notifySaved(res.local_only ? "Saved on this device" : "Saved");
     } catch {
       notifySaveError("Save failed");
     }
@@ -242,6 +311,18 @@ export function Watchlist() {
     if (!normalized) return;
     setError("");
     setMessage("");
+    if (activeGroup) {
+      if (activeGroup.symbols.some((item) => item.toUpperCase() === normalized)) {
+        setMessage(`${normalized} is already in ${activeGroup.name}.`);
+        setQuery("");
+        setSuggestions([]);
+        return;
+      }
+      await handleToggleStockInGroup(activeGroup, normalized);
+      setQuery("");
+      setSuggestions([]);
+      return;
+    }
     if (stocksRef.current.some((s) => s.symbol.toUpperCase() === normalized)) {
       setMessage(`${normalized} is already in your watchlist.`);
       setQuery("");
@@ -279,15 +360,69 @@ export function Watchlist() {
       }
       const errMsg = cause instanceof Error ? cause.message : "Could not add this stock.";
       if (!(cause instanceof ApiError && cause.status === 404) && preview) {
+        const localStock = { ...preview, is_favorite: false, unsaved: true };
         setStocks((prev) =>
           prev.some((s) => s.symbol.toUpperCase() === normalized)
             ? prev
-            : [...prev, { ...preview, unsaved: true }],
+            : [...prev, localStock],
         );
-        setError(`Database save failed for ${normalized}: ${errMsg}`);
+        try {
+          const cached = await readLocalRecord<Record<string, unknown>>("api:/watchlist");
+          const cachedItems = Array.isArray(cached?.items) ? cached.items.filter(isCachedStock) : [];
+          const items = [...cachedItems.filter((item) => item.symbol.toUpperCase() !== normalized), localStock];
+          await writeLocalRecord("api:/watchlist", { ...(cached ?? {}), items, local_only: true });
+          setLocalOnly(true);
+          setError(`Server save failed for ${normalized}: ${errMsg} The stock is saved only in this browser; retry its upload after server access returns.`);
+        } catch (storageError) {
+          setError(`Server save failed for ${normalized}: ${errMsg} Local backup also failed: ${storageError instanceof Error ? storageError.message : "unknown storage error"}.`);
+        }
       } else {
         setError(errMsg);
       }
+    }
+  }
+
+  async function syncLocalStock(symbol: string) {
+    const normalized = symbol.trim().toUpperCase();
+    const localStock = stocksRef.current.find((stock) => stock.symbol.toUpperCase() === normalized);
+    if (!localStock?.unsaved) return;
+    try {
+      await api.addWatchlist(normalized);
+      setStocks((prev) => prev.map((stock) => stock.symbol.toUpperCase() === normalized ? { ...stock, unsaved: false } : stock));
+      setError("");
+      setMessage(`${normalized} saved to the server.`);
+      notifySaved("Saved");
+      try {
+        const cached = await readLocalRecord<Record<string, unknown>>("api:/watchlist");
+        if (cached && Array.isArray(cached.items)) {
+          await writeLocalRecord("api:/watchlist", {
+            ...cached,
+            items: cached.items.map((item) => isCachedStock(item) && item.symbol.toUpperCase() === normalized ? { ...item, unsaved: false } : item),
+          });
+        }
+      } catch (storageError) {
+        setError(`Server saved ${normalized}, but local snapshot update failed: ${storageError instanceof Error ? storageError.message : "unknown storage error"}.`);
+      }
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        setStocks((prev) => prev.map((stock) => stock.symbol.toUpperCase() === normalized ? { ...stock, unsaved: false } : stock));
+        setMessage(`${normalized} is already saved on the server.`);
+        notifySaved("Saved");
+        try {
+          const cached = await readLocalRecord<Record<string, unknown>>("api:/watchlist");
+          if (cached && Array.isArray(cached.items)) {
+            await writeLocalRecord("api:/watchlist", {
+              ...cached,
+              items: cached.items.map((item) => isCachedStock(item) && item.symbol.toUpperCase() === normalized ? { ...item, unsaved: false } : item),
+            });
+          }
+        } catch (storageError) {
+          setError(`Server already has ${normalized}, but local snapshot update failed: ${storageError instanceof Error ? storageError.message : "unknown storage error"}.`);
+        }
+        return;
+      }
+      setError(`Could not upload ${normalized}: ${cause instanceof Error ? cause.message : "unknown error"}`);
+      notifySaveError("Upload failed");
     }
   }
 
@@ -297,8 +432,19 @@ export function Watchlist() {
     setMessage("");
     const localItem = stocksRef.current.find((s) => s.symbol.toUpperCase() === normalized);
     if (localItem?.unsaved) {
-      setStocks((prev) => prev.filter((s) => s.symbol.toUpperCase() !== normalized));
-      setMessage(`${normalized} removed.`);
+      try {
+        const cached = await readLocalRecord<Record<string, unknown>>("api:/watchlist");
+        if (cached && Array.isArray(cached.items)) {
+          await writeLocalRecord("api:/watchlist", {
+            ...cached,
+            items: cached.items.filter((item) => !isCachedStock(item) || item.symbol.toUpperCase() !== normalized),
+          });
+        }
+        setStocks((prev) => prev.filter((s) => s.symbol.toUpperCase() !== normalized));
+        setMessage(`${normalized} removed from this device only.`);
+      } catch (storageError) {
+        setError(`Could not remove the local copy of ${normalized}: ${storageError instanceof Error ? storageError.message : "unknown storage error"}.`);
+      }
       return;
     }
     try {
@@ -306,15 +452,60 @@ export function Watchlist() {
       setStocks((prev) => prev.filter((s) => s.symbol.toUpperCase() !== normalized));
       setMessage(result.message);
     } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) {
+        try {
+          const cached = await readLocalRecord<Record<string, unknown>>("api:/watchlist");
+          if (cached && Array.isArray(cached.items)) {
+            await writeLocalRecord("api:/watchlist", {
+              ...cached,
+              items: cached.items.filter((item) => !isCachedStock(item) || item.symbol.toUpperCase() !== normalized),
+              local_only: true,
+            });
+          }
+          setStocks((prev) => prev.filter((stock) => stock.symbol.toUpperCase() !== normalized));
+          setLocalOnly(true);
+          setMessage(`${normalized} was removed from this device only; the server had no matching watchlist record.`);
+          return;
+        } catch (storageError) {
+          setError(`The server has no ${normalized} watchlist record, and local removal failed: ${storageError instanceof Error ? storageError.message : "unknown storage error"}.`);
+          return;
+        }
+      }
       setError(cause instanceof Error ? cause.message : "Could not remove this stock.");
     }
   }
 
   return (
     <>
-      <PageHeading title="My Watchlist" description="Track saved PSX symbols using delayed market quotes." action={<div className="add-stock-field"><label className="field-control"><Search size={15} /><input placeholder="Find a stock…" value={query} onChange={(event) => setQuery(event.target.value)} /></label>{query && suggestions.length > 0 && <div className="suggestion-list">{suggestions.map((stock) => <button key={stock.symbol} onClick={() => add(stock.symbol)}><span><b>{stock.symbol}</b><small>{stock.name}</small></span><Plus size={16} /></button>)}</div>}</div>} />
+      <PageHeading
+        title="My Watchlist"
+        description="Track saved PSX symbols using delayed market quotes."
+        action={
+          <div className="flex items-start gap-2">
+            <div className="add-stock-field">
+              <label className="field-control">
+                <Search size={15} />
+                <input placeholder={activeGroup ? `Find a stock for ${activeGroup.name}…` : "Find a stock…"} value={query} onChange={(event) => setQuery(event.target.value)} />
+              </label>
+              {query && suggestions.length > 0 && <div className="suggestion-list">{suggestions.map((stock) => <button key={stock.symbol} onClick={() => add(stock.symbol)}><span><b>{stock.symbol}</b><small>{stock.name}</small></span><Plus size={16} /></button>)}</div>}
+            </div>
+            <button
+              type="button"
+              className="button"
+              onClick={() => downloadCsv(
+                `professor-stocks-watchlist${activeGroup ? `-${activeGroup.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}` : ""}.csv`,
+                ["Symbol", "Company", "Sector", "Price", "Change %", "Volume", "Market Cap", "Dividend Yield %", "Favorite"],
+                visibleStocks.map((stock) => [stock.symbol, stock.name, stock.sector, stock.price, stock.change_pct, stock.volume, stock.market_cap, stock.dividend_yield, Boolean(stock.is_favorite)]),
+              )}
+            >
+              <Download size={15} /> Export CSV
+            </button>
+          </div>
+        }
+      />
       <DataFreshness source={(error || refreshError) && !stocks.length ? "UNAVAILABLE" : dataSource} status={(error || refreshError) && !loading ? (stocks.length ? "STALE" : "UNAVAILABLE") : freshnessStatus} lastUpdated={lastUpdated} />
       <div className="notice-banner"><span className="notice-dot" /><span>Watchlist symbols are saved in the database per user and quotes are refreshed in one batched request{!schedule.marketIsOpen ? " (market closed · showing latest session close)." : "."}</span></div>
+      {localOnly && <div className="notice-banner stale"><span className="notice-dot" /><span>Showing this browser’s saved snapshot. It is device-local and has not been synchronized to the server.</span></div>}
       {unavailableSymbols.length > 0 && <div className="notice-banner stale"><span className="notice-dot" /><span>Quotes unavailable for: {unavailableSymbols.join(", ")}</span></div>}
       {message && <div className="success-message">{message}</div>}
       {(error || refreshError) && <ErrorState message={refreshError || (stocks.length ? `Showing previous watchlist. ${error}` : error)} retry={error ? load : refreshQuotes} />}
@@ -372,6 +563,15 @@ export function Watchlist() {
               <button
                 type="button"
                 className="wl-group-del-btn"
+                title={`Rename ${grp.name}`}
+                aria-label={`Rename ${grp.name}`}
+                onClick={() => void handleRenameGroup(grp)}
+              >
+                <Pencil size={12} />
+              </button>
+              <button
+                type="button"
+                className="wl-group-del-btn"
                 title={`Delete ${grp.name}`}
                 onClick={() => void handleDeleteGroup(grp.id)}
               >
@@ -403,6 +603,29 @@ export function Watchlist() {
             stocks={visibleStocks}
             action={(stock) => (
               <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {activeGroup ? (
+                  <button
+                    type="button"
+                    className="icon-button danger-action"
+                    title={`Remove ${stock.symbol} from ${activeGroup.name}`}
+                    aria-label={`Remove ${stock.symbol} from ${activeGroup.name}`}
+                    onClick={() => void handleToggleStockInGroup(activeGroup, stock.symbol)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                ) : (
+                  <>
+                {unsavedSymbols.has(stock.symbol.toUpperCase()) && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={`Upload ${stock.symbol} to the server`}
+                    aria-label={`Upload ${stock.symbol} to the server`}
+                    onClick={() => void syncLocalStock(stock.symbol)}
+                  >
+                    <CloudUpload size={15} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="icon-button"
@@ -437,6 +660,8 @@ export function Watchlist() {
                 <button className="icon-button danger-action" title={`Remove ${stock.symbol}`} aria-label={`Remove ${stock.symbol}`} onClick={() => remove(stock.symbol)}>
                   <Trash2 size={15} />
                 </button>
+                  </>
+                )}
               </div>
             )}
           />

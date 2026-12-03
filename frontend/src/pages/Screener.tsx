@@ -27,7 +27,9 @@ import {
 } from "../components/ui";
 import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { SETTINGS_VERSION } from "../config/chartConfig";
+import { GICS_SECTOR_GROUPS } from "../config/sectorMapping";
 import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
+import { downloadCsv } from "../services/csv";
 import { api, ApiError } from "../services/api";
 import type { BatchQuoteItem, ScreenerResponse } from "../types";
 
@@ -350,6 +352,7 @@ export function Screener() {
   const [order, setOrder] = useState<"asc" | "desc">(() => initialSaved?.order ?? "desc");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
   const tfMenuRef = useRef<HTMLDivElement>(null);
@@ -811,52 +814,69 @@ export function Screener() {
       .catch(() => notifySaveError("Save failed"));
   };
 
-  const handleExportCsv = () => {
-    const items = data?.items ?? [];
-    if (!items.length) return;
-    const tfMeta = TIMEFRAME_META[applied.timeframe];
-    const headers = [
-      "Symbol",
-      "Stock Name",
-      "Sectors",
-      tfMeta.priceLabel,
-      "Change %",
-      "Volume",
-      "RSI (D)",
-      "RSI (W)",
-      "RSI (M)",
-      "Last Dividend Amount",
-      "Last Dividend Date",
-      "Next Dividend",
-      "Last Earning Date",
-      "Next Earning Date",
-    ];
-    const rows = items.map((s) => [
-      s.symbol,
-      `"${(s.name || "").replace(/"/g, '""')}"`,
-      `"${(s.sector || "").replace(/"/g, '""')}"`,
-      s.price,
-      s.change_pct,
-      s.volume ?? "",
-      s.rsi_daily ?? "N/A",
-      s.rsi_weekly ?? "N/A",
-      s.rsi_monthly ?? "N/A",
-      s.last_dividend_amount ?? s.latest_dividend ?? "",
-      s.last_dividend_date ?? "",
-      s.next_dividend_date ? `${s.next_dividend_date}${s.next_dividend_amount != null ? ` (${s.next_dividend_amount})` : ""}` : "Not Announced",
-      s.last_earning_date ?? "",
-      s.next_earning_date ?? "Not Announced",
-    ]);
-    const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `psx_screener_${applied.timeframe}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const handleExportCsv = async () => {
+    if (!data?.items.length) return;
+    setExportingCsv(true);
+    setError("");
+    try {
+      const pageSizeForExport = 200;
+      const firstPage = await api.screener(buildQueryParams(applied, sortBy, order, 1, pageSizeForExport));
+      const itemsBySymbol = new Map(firstPage.items.map((item) => [item.symbol.toUpperCase(), item]));
+      const total = Math.max(firstPage.total ?? firstPage.items.length, firstPage.items.length);
+      const maxPages = Math.ceil(total / pageSizeForExport) + 1;
+      for (let page = 2; itemsBySymbol.size < total && page <= maxPages; page += 1) {
+        const result = await api.screener(buildQueryParams(applied, sortBy, order, page, pageSizeForExport));
+        const previousSize = itemsBySymbol.size;
+        for (const item of result.items) itemsBySymbol.set(item.symbol.toUpperCase(), item);
+        if (itemsBySymbol.size === previousSize) {
+          throw new Error(`The API returned ${itemsBySymbol.size} of ${total} matching stocks; export was cancelled rather than creating a partial file.`);
+        }
+      }
+      const items = Array.from(itemsBySymbol.values());
+      if (items.length < total) {
+        throw new Error(`The API returned ${items.length} of ${total} matching stocks; export was cancelled rather than creating a partial file.`);
+      }
+      const tfMeta = TIMEFRAME_META[applied.timeframe];
+      downloadCsv(
+        `psx_screener_${applied.timeframe}.csv`,
+        [
+          "Symbol",
+          "Stock Name",
+          "Sector",
+          tfMeta.priceLabel,
+          "Change %",
+          "Volume",
+          "RSI (D)",
+          "RSI (W)",
+          "RSI (M)",
+          "Last Dividend Amount",
+          "Last Dividend Date",
+          "Next Dividend",
+          "Last Earning Date",
+          "Next Earning Date",
+        ],
+        items.map((stock) => [
+          stock.symbol,
+          stock.name,
+          stock.sector,
+          stock.price,
+          stock.change_pct,
+          stock.volume,
+          stock.rsi_daily ?? "N/A",
+          stock.rsi_weekly ?? "N/A",
+          stock.rsi_monthly ?? "N/A",
+          stock.last_dividend_amount ?? stock.latest_dividend ?? "",
+          stock.last_dividend_date ?? "",
+          stock.next_dividend_date ? `${stock.next_dividend_date}${stock.next_dividend_amount != null ? ` (${stock.next_dividend_amount})` : ""}` : "Not Announced",
+          stock.last_earning_date ?? "",
+          stock.next_earning_date ?? "Not Announced",
+        ]),
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? `CSV export failed: ${cause.message}` : "CSV export failed.");
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const handleSortClick = (key: SortKey) => {
@@ -960,8 +980,8 @@ export function Screener() {
           <button type="button" className="screener-btn-save-strategy" onClick={handleSaveStrategy} title="Save filters as reusable strategy">
             <Bookmark size={14} /> Save Strategy
           </button>
-          <button type="button" className="screener-btn-reset" onClick={handleExportCsv} title="Download CSV">
-            <Download size={14} /> Export CSV
+          <button type="button" className="screener-btn-reset" onClick={() => void handleExportCsv()} title="Download all matching results" disabled={exportingCsv || !data?.items.length}>
+            <Download size={14} /> {exportingCsv ? "Exporting…" : "Export CSV"}
           </button>
         </div>
       </div>
@@ -1223,18 +1243,31 @@ export function Screener() {
               }}
             >
               <option value="All Sectors">Any Sector</option>
-              {favoriteSectors.map((sec) => (
-                <option key={`fav-${sec}`} value={sec}>
-                  ★ {sec}
-                </option>
-              ))}
-              {sectorOptions
-                .filter((sec) => !favoriteSectors.includes(sec))
-                .map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec}
+              {favoriteSectors.length > 0 && (
+                <optgroup label="Favorite Sectors">
+                  {favoriteSectors.map((sec) => (
+                    <option key={`fav-${sec}`} value={sec}>
+                      ★ {sec}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="GICS Sector Groups">
+                {GICS_SECTOR_GROUPS.filter((g) => !favoriteSectors.includes(g.value)).map((grp) => (
+                  <option key={`gics-${grp.value}`} value={grp.value}>
+                    {grp.label}
                   </option>
                 ))}
+              </optgroup>
+              <optgroup label="PSX Sectors">
+                {sectorOptions
+                  .filter((sec) => !favoriteSectors.includes(sec))
+                  .map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+              </optgroup>
             </select>
           </div>
 

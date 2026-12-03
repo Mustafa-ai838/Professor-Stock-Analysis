@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   Building2,
   DollarSign,
+  Download,
   Landmark,
   Newspaper,
   Plus,
@@ -23,6 +24,7 @@ import {
 import { api } from "../services/api";
 import type { StockDetail as StockInfo } from "../types";
 import { usePolling } from "../hooks/usePolling";
+import { downloadCsv } from "../services/csv";
 
 type Tab = "Overview" | "Technical Analysis" | "Financials" | "News" | "Company Info";
 
@@ -171,6 +173,17 @@ export function StockDetail() {
         ))}
         <button className="button button-small watch-add" onClick={addWatchlist}>
           <Plus size={14} /> Add to Watchlist
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={() => downloadCsv(
+            `professor-stocks-${stock.symbol.toLowerCase()}-analysis.csv`,
+            ["Symbol", "Company", "Sector", "Price", "Change %", "Open", "Day High", "Day Low", "Volume", "52W High", "52W Low", "P/E", "EPS", "Dividend Yield %", "Market Cap"],
+            [[stock.symbol, stock.name, stock.sector, stock.price, stock.change_pct, stock.open, stock.high, stock.low, stock.volume, stock.high_52w, stock.low_52w, stock.pe_ratio, stock.eps, stock.dividend_yield, stock.market_cap]],
+          )}
+        >
+          <Download size={14} /> Export CSV
         </button>
       </div>
 

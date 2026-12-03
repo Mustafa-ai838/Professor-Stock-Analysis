@@ -26,12 +26,14 @@ def _resolve_database_url() -> tuple[str, dict]:
     if not raw_url:
         if os.getenv("VERCEL"):
             return "sqlite:////tmp/professor_stocks.db", {"check_same_thread": False}
-        local_db = (_BACKEND_DIR / "professor_stocks.db").as_posix()
+        target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
+        local_db = (target_dir / "professor_stocks.db").as_posix()
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
     url = raw_url.strip()
     if url == "sqlite:///./professor_stocks.db" and not os.getenv("VERCEL"):
-        local_db = (_BACKEND_DIR / "professor_stocks.db").as_posix()
+        target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
+        local_db = (target_dir / "professor_stocks.db").as_posix()
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
     if url.startswith("sqlite"):

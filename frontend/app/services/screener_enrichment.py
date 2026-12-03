@@ -328,6 +328,56 @@ def _apply_live_metrics(
     return out
 
 
+def export_raw_tf_snapshot() -> dict[str, Any] | None:
+    """Return compact session raw OHLCV series cache if populated for DB persistence."""
+    with _tf_lock:
+        if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION:
+            raw = _memory_tf_cache.get("raw")
+            if isinstance(raw, dict) and len(raw) >= 100:
+                return {
+                    "version": _SERIES_CACHE_VERSION,
+                    "fetched_at": _memory_tf_cache.get("fetched_at"),
+                    "session_date": _memory_tf_cache.get("session_date"),
+                    "raw": raw,
+                }
+        disk = _read_disk_json(_TF_CACHE_FILE)
+        if disk and disk.get("version") == _SERIES_CACHE_VERSION and isinstance(disk.get("raw"), dict) and len(disk["raw"]) >= 100:
+            return disk
+    return None
+
+
+def hydrate_tf_cache_from_snapshot(snapshot: dict[str, Any] | None) -> bool:
+    """Warm memory timeframe cache from a DB MarketSnapshot so cold Vercel containers avoid 30s timeouts."""
+    global _memory_tf_cache
+    if not isinstance(snapshot, dict) or snapshot.get("version") != _SERIES_CACHE_VERSION:
+        return False
+    raw = snapshot.get("raw")
+    if not isinstance(raw, dict) or len(raw) < 100:
+        return False
+    today = _pkt_today()
+    now = time.time()
+    fetched_at = float(snapshot.get("fetched_at") or 0)
+    with _tf_lock:
+        if _memory_tf_cache is not None and isinstance(_memory_tf_cache.get("series"), dict) and len(_memory_tf_cache["series"]) >= 100:
+            return True
+        rebuilt = {
+            sym.upper(): _prepare_cleaned_bars(sym, pts)
+            for sym, pts in raw.items()
+            if isinstance(sym, str) and pts
+        }
+        if not rebuilt:
+            return False
+        _memory_tf_cache = {
+            "version": _SERIES_CACHE_VERSION,
+            "fetched_at": fetched_at or now,
+            "session_date": snapshot.get("session_date") or today,
+            "raw": raw,
+            "series": rebuilt,
+        }
+        _live_metrics_memo.clear()
+        return True
+
+
 def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = True) -> dict[str, dict[str, Any]]:
     """Return live timeframe metrics per symbol, caching multi-year history once per session."""
     global _memory_tf_cache
@@ -378,7 +428,7 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
                         try:
                             resp = client.get(
                                 "/v1/prices",
-                                params={"symbols": ",".join(chunk), "limit": 380},
+                                params={"symbols": ",".join(chunk), "limit": 500},
                             )
                             resp.raise_for_status()
                             return resp.json()

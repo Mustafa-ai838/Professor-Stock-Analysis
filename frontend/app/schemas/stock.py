@@ -74,3 +74,5 @@ class UserImportPayload(BaseModel):
     watchlist_groups: list[dict] | None = None
     price_alerts: list[dict] | None = None
     portfolio: list[dict] | None = None
+    stock_notes: list[dict] | None = None
+    chart_drawings: list[dict] | None = None

@@ -19,6 +19,7 @@ export interface Stock {
   market_cap: number | null;
   dividend_yield: number | null;
   pe_ratio?: number | null;
+  eps?: number | null;
   high_52w?: number | null;
   low_52w?: number | null;
   updated_at?: string | null;
@@ -192,6 +193,7 @@ export interface UserPreferencesPayload {
   updated_at?: string | null;
   storage_backend?: string;
   storage_persistent?: boolean;
+  local_only?: boolean;
   account?: string;
   message?: string;
 }

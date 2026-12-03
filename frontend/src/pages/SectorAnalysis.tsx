@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, PieChart as PieChartIcon, Tags } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, Download, PieChart as PieChartIcon, Tags } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -16,6 +16,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { DataFreshness, ErrorState, LoadingState, PageHeading, Panel } from "../components/ui";
 import { api } from "../services/api";
 import type { Sector } from "../types";
+import { downloadCsv } from "../services/csv";
 
 const periods = ["1D"];
 const PIE_COLORS = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#06b6d4", "#ec4899", "#14b8a6", "#f97316", "#6366f1", "#84cc16"];
@@ -85,16 +86,36 @@ export function SectorAnalysis() {
         title="Sector Performance"
         description="Latest-session performance of sectors reported by the delayed PSX Lens feed."
         action={
-          <div className="range-switcher">
-            {periods.map((item) => (
-              <button
-                key={item}
-                className={period === item ? "selected" : ""}
-                onClick={() => setPeriod(item)}
-              >
-                {item}
-              </button>
-            ))}
+          <div className="flex items-center gap-2">
+            <div className="range-switcher">
+              {periods.map((item) => (
+                <button
+                  key={item}
+                  className={period === item ? "selected" : ""}
+                  onClick={() => setPeriod(item)}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="button"
+              disabled={sorted.length === 0}
+              onClick={() => downloadCsv(
+                `professor-stocks-sectors-${period.toLowerCase()}.csv`,
+                ["Sector", "Listed Stocks", "Change %", "Top Stocks", "Lagging Stocks"],
+                sorted.map((sector) => [
+                  sector.name,
+                  sector.stock_count,
+                  sector.change_pct,
+                  sector.top_stocks.map((stock) => stock.symbol).join(" "),
+                  sector.worst_stocks.map((stock) => stock.symbol).join(" "),
+                ]),
+              )}
+            >
+              <Download size={15} /> Export CSV
+            </button>
           </div>
         }
       />

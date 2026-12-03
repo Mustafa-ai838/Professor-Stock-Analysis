@@ -177,6 +177,139 @@ class ProfessorStockApiTests(unittest.TestCase):
             [],
         )
 
+    def test_gics_sector_filter_maps_materials_and_consumer_discretionary(self):
+        materials = self.client.get("/api/screener", params={"sector": "Materials"})
+        self.assertEqual(materials.status_code, 200)
+        mat_items = materials.json()["items"]
+        mat_sectors = {it["sector"] for it in mat_items}
+        mat_syms = {it["symbol"] for it in mat_items}
+        self.assertIn("Cement", mat_sectors)
+        self.assertIn("Fertilizer", mat_sectors)
+        self.assertTrue({"LUCK", "FFC"}.issubset(mat_syms))
+        self.assertTrue(all(it["gics_sector"] == "Materials" for it in mat_items))
+
+        disc = self.client.get("/api/screener", params={"sector": "Consumer Discretionary"})
+        self.assertEqual(disc.status_code, 200)
+        disc_items = disc.json()["items"]
+        self.assertIn("INIL", {it["symbol"] for it in disc_items})
+        self.assertTrue(all(it["gics_sector"] == "Consumer Discretionary" for it in disc_items))
+
+        cement_only = self.client.get("/api/screener", params={"sector": "Cement"})
+        self.assertEqual(cement_only.status_code, 200)
+        self.assertEqual({it["sector"] for it in cement_only.json()["items"]}, {"Cement"})
+
+    def test_watchlist_groups_and_backup_restore_are_non_destructive(self):
+        first_user = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": f"backup-source-{uuid.uuid4().hex}@example.test",
+                "password": "temporary-test-password",
+            },
+        )
+        second_user = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": f"backup-target-{uuid.uuid4().hex}@example.test",
+                "password": "temporary-test-password",
+            },
+        )
+        self.assertEqual(first_user.status_code, 201)
+        self.assertEqual(second_user.status_code, 201)
+        first_headers = {"Authorization": f"Bearer {first_user.json()['access_token']}"}
+        second_headers = {"Authorization": f"Bearer {second_user.json()['access_token']}"}
+
+        self.assertEqual(self.client.post("/api/watchlist", headers=first_headers, json={"symbol": "HBL"}).status_code, 201)
+        created = self.client.post("/api/watchlist/groups", headers=first_headers, json={"name": "B"})
+        self.assertEqual(created.status_code, 201)
+        group_id = created.json()["item"]["id"]
+        added = self.client.post(
+            f"/api/watchlist/groups/{group_id}/stocks",
+            headers=first_headers,
+            json={"symbol": "UBL"},
+        )
+        self.assertEqual(added.status_code, 201)
+        self.assertEqual(added.json()["item"]["symbols"], ["UBL"])
+        self.assertEqual(
+            self.client.get("/api/watchlist", headers=first_headers).json()["items"][0]["symbol"],
+            "HBL",
+        )
+        renamed = self.client.patch(
+            f"/api/watchlist/groups/{group_id}",
+            headers=first_headers,
+            json={"name": "Banks"},
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()["item"]["name"], "Banks")
+        self.assertEqual(self.client.delete(f"/api/watchlist/groups/{group_id}", headers=first_headers).status_code, 200)
+        self.assertEqual(
+            [item["symbol"] for item in self.client.get("/api/watchlist", headers=first_headers).json()["items"]],
+            ["HBL"],
+        )
+
+        group = self.client.post("/api/watchlist/groups", headers=first_headers, json={"name": "Backup group", "symbols": ["UBL"]})
+        self.assertEqual(group.status_code, 201)
+        self.client.post("/api/portfolio", headers=first_headers, json={"symbol": "HBL", "shares": 3, "average_cost": 100})
+        self.client.put("/api/stock-notes/OGDC", headers=first_headers, json={"text": "Support near 270"})
+        drawing = {
+            "id": "backup-trendline",
+            "tool": "trendline",
+            "timeframe": "1D",
+            "points": [
+                {"time": "2025-01-02", "price": 270.0},
+                {"time": "2025-01-03", "price": 275.0},
+            ],
+            "color": "#2962ff",
+            "width": 2,
+        }
+        self.client.put(
+            "/api/chart/drawings/OGDC",
+            headers=first_headers,
+            json={"drawings": [drawing], "hidden": False},
+        )
+
+        backup = self.client.get("/api/user/export", headers=first_headers)
+        self.assertEqual(backup.status_code, 200)
+        backup_data = backup.json()
+        self.assertEqual(backup_data["stock_notes"][0]["text"], "Support near 270")
+        self.assertEqual(backup_data["chart_drawings"][0]["drawings"], [drawing])
+        self.assertEqual(backup_data["portfolio"], [{"symbol": "HBL", "shares": 3.0, "average_cost": 100.0}])
+
+        restored = self.client.post("/api/user/import", headers=second_headers, json=backup_data)
+        self.assertEqual(restored.status_code, 200)
+        restored_data = self.client.get("/api/user/export", headers=second_headers).json()
+        self.assertEqual(restored_data["watchlist_groups"][0]["symbols"], ["UBL"])
+        self.assertEqual(restored_data["stock_notes"][0]["text"], "Support near 270")
+        self.assertEqual(restored_data["chart_drawings"][0]["drawings"], [drawing])
+        self.assertEqual(restored_data["portfolio"], [{"symbol": "HBL", "shares": 3.0, "average_cost": 100.0}])
+
+        repeated_backup = {
+            **backup_data,
+            "preferences": {"currency": "USD", "email_alerts": True},
+            "portfolio": [{"symbol": "HBL", "shares": 99, "average_cost": 999}],
+            "stock_notes": [{"symbol": "OGDC", "text": "stale note"}],
+            "chart_drawings": [{
+                "symbol": "OGDC",
+                "drawings": [{**drawing, "color": "#ff0000"}],
+                "hidden": True,
+            }],
+        }
+        self.assertEqual(self.client.post("/api/user/import", headers=second_headers, json=repeated_backup).status_code, 200)
+        after_repeat = self.client.get("/api/user/export", headers=second_headers).json()
+        self.assertEqual(after_repeat["portfolio"][0]["shares"], 3.0)
+        self.assertEqual(after_repeat["stock_notes"][0]["text"], "Support near 270")
+        self.assertEqual(after_repeat["chart_drawings"][0]["drawings"], [drawing])
+
+        self.client.put("/api/preferences", headers=second_headers, json={"currency": "PKR"})
+        invalid_restore = self.client.post(
+            "/api/user/import",
+            headers=second_headers,
+            json={"preferences": {"currency": "USD"}, "portfolio": [{"symbol": "UNKNOWN", "shares": 1, "average_cost": 1}]},
+        )
+        self.assertEqual(invalid_restore.status_code, 422)
+        after_failure = self.client.get("/api/user/export", headers=second_headers).json()
+        self.assertEqual(after_failure["preferences"]["currency"], "PKR")
+        self.assertEqual(after_failure["portfolio"][0]["shares"], 3.0)
+
     def test_stock_notes_health_cron_and_sector_returns_overlay(self):
         email = f"notes-{uuid.uuid4().hex}@example.test"
         reg = self.client.post("/api/auth/register", json={"email": email, "password": "temporary-test-password"})
