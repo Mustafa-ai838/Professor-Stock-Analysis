@@ -124,8 +124,13 @@ def get_or_create_screener_setting(db: Session, user_id: int) -> ScreenerSetting
 def build_migrated_preference_payload(pref: UserPreference, db_favorite_stocks: list[str] | None = None) -> dict[str, Any]:
     """Assemble full version-migrated preference payload without overwriting existing saved data."""
     chart_dict = safe_json_loads(pref.chart_settings, {})
-    fav_sectors_col = normalize_string_list(safe_json_loads(getattr(pref, "favorite_sectors_json", "[]"), []))
-    fav_sectors_chart = normalize_string_list(chart_dict.get("favoriteSectors")) if isinstance(chart_dict, dict) else []
+    raw_fav_col = getattr(pref, "favorite_sectors_json", "[]")
+    fav_sectors_col = normalize_string_list(safe_json_loads(raw_fav_col, []))
+    fav_sectors_chart = (
+        normalize_string_list(chart_dict.get("favoriteSectors"))
+        if isinstance(chart_dict, dict) and not fav_sectors_col and (not raw_fav_col or raw_fav_col.strip() == "[]")
+        else []
+    )
     merged_sectors = normalize_string_list([*fav_sectors_col, *fav_sectors_chart])
 
     fav_stocks_col = normalize_symbol_list(safe_json_loads(getattr(pref, "favorite_stocks_json", "[]"), []))
@@ -145,10 +150,8 @@ def build_migrated_preference_payload(pref: UserPreference, db_favorite_stocks: 
         raw_app.setdefault("lastSector", chart_dict["lastSector"])
     app_settings = migrate_fill_missing(raw_app, app_defaults)
 
-    # Keep chart_settings non-destructively hydrated
+    # Keep chart_settings non-destructively hydrated without mixing favoriteSectors
     if isinstance(chart_dict, dict):
-        if merged_sectors and "favoriteSectors" not in chart_dict:
-            chart_dict["favoriteSectors"] = merged_sectors
         chart_dict["settingsVersion"] = max(int(chart_dict.get("settingsVersion") or 1), CURRENT_SETTINGS_VERSION)
 
     return {
@@ -184,6 +187,12 @@ def ensure_schema_columns(db: Session) -> None:
     def add_col(table_name: str, col_sql: str) -> None:
         db.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_sql}"))
 
+    def col_is_text(table_name: str, col_name: str) -> bool:
+        for col in inspector.get_columns(table_name):
+            if col["name"] == col_name:
+                return "text" in str(col.get("type") or "").lower()
+        return True
+
     bool_false = "FALSE" if dialect == "postgresql" else "0"
     ts_col_sql = "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" if dialect == "postgresql" else "updated_at TIMESTAMP NULL"
 
@@ -207,14 +216,14 @@ def ensure_schema_columns(db: Session) -> None:
             add_col("user_preferences", f"watchlist_seeded BOOLEAN NOT NULL DEFAULT {bool_false}")
         if "updated_at" not in pref_cols:
             add_col("user_preferences", ts_col_sql)
-        if dialect == "postgresql":
+        if dialect == "postgresql" and not col_is_text("user_preferences", "chart_settings"):
             db.execute(text("ALTER TABLE user_preferences ALTER COLUMN chart_settings TYPE TEXT"))
 
     scr_cols = cols_of("screener_settings")
     if scr_cols:
         if "updated_at" not in scr_cols:
             add_col("screener_settings", ts_col_sql)
-        if dialect == "postgresql":
+        if dialect == "postgresql" and not col_is_text("screener_settings", "settings_json"):
             db.execute(text("ALTER TABLE screener_settings ALTER COLUMN settings_json TYPE TEXT"))
 
     db.commit()

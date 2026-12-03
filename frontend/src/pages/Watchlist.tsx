@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, CloudUpload, Download, FolderPlus, Pencil, Plus, Search, Star, Trash2 } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import { useAuth } from "../services/auth";
-import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
+import { formatSaveErrorReason, notifySaveError, notifySaved, saveWithRetry } from "../services/persistence";
 import type { BatchQuoteItem, PriceAlertItem, Stock, WatchlistGroup } from "../types";
 import { DataFreshness, ErrorState, LoadingState, PageHeading, Panel, StockTable, formatNumber } from "../components/ui";
 import { formatTimeHHMM, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
@@ -69,7 +69,7 @@ export function Watchlist() {
     try {
       const [data, grpRes, alertRes, favRes] = await Promise.all([
         api.watchlist(),
-        api.watchlistGroups().catch(() => ({ items: [] as WatchlistGroup[], local_only: false })),
+        api.watchlistGroups(),
         api.alerts().catch(() => ({ items: [] as PriceAlertItem[] })),
         api.favorites().catch(() => ({ favorite_sectors: [] as string[], favorite_stocks: [] as string[] })),
       ]);
@@ -185,92 +185,109 @@ export function Watchlist() {
     const upper = sym.toUpperCase();
     const next = !current;
     setStocks((prev) => prev.map((s) => (s.symbol.toUpperCase() === upper ? { ...s, is_favorite: next } : s)));
-    notifySaving("Saving...");
     try {
-      await api.toggleWatchlistFavorite(upper, next);
-      notifySaved("Saved");
-    } catch {
+      await saveWithRetry(`watchlist stock star ${upper}`, () => api.toggleWatchlistFavorite(upper, next));
+    } catch (err) {
       setStocks((prev) => prev.map((s) => (s.symbol.toUpperCase() === upper ? { ...s, is_favorite: current } : s)));
-      notifySaveError("Save failed");
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
   async function toggleSectorStar(sec: string) {
     if (!sec || sec === "All Sectors") return;
     const isFav = favoriteSectors.includes(sec);
-    notifySaving("Saving...");
     try {
-      const res = await api.toggleFavoriteSector(sec, !isFav);
-      setFavoriteSectors(res.favorite_sectors ?? []);
-      notifySaved("Saved");
-    } catch {
-      notifySaveError("Save failed");
+      await saveWithRetry(
+        `watchlist sector star ${sec}`,
+        () => api.toggleFavoriteSector(sec, !isFav),
+        { onSaved: (res) => setFavoriteSectors(res.favorite_sectors ?? []) },
+      );
+    } catch (err) {
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
   async function handleCreateGroup() {
     const name = newGroupName.trim();
     if (!name) return;
-    notifySaving("Saving...");
     try {
-      const res = await api.createWatchlistGroup(name, []);
-      setGroups((prev) => [...prev, res.item]);
-      setSelectedGroupId(res.item.id);
-      setNewGroupName("");
-      setLocalOnly((value) => value || Boolean(res.local_only));
-      notifySaved(res.local_only ? "Saved on this device" : "Saved");
+      const res = await saveWithRetry(
+        `create watchlist group ${name}`,
+        () => api.createWatchlistGroup(name, []),
+        {
+          onSaved: (saved) => {
+            setGroups((prev) => [...prev, saved.item]);
+            setSelectedGroupId(saved.item.id);
+            setNewGroupName("");
+            setLocalOnly((value) => value || Boolean(saved.local_only));
+          },
+        },
+      );
       setMessage(res.message);
     } catch (err) {
-      notifySaveError("Save failed");
-      setError(err instanceof Error ? err.message : "Could not create group.");
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
   async function handleDeleteGroup(groupId: number) {
-    notifySaving("Saving...");
     try {
-      const res = await api.deleteWatchlistGroup(groupId);
-      setGroups((prev) => prev.filter((g) => g.id !== groupId));
-      if (selectedGroupId === groupId) setSelectedGroupId(null);
-      setLocalOnly((value) => value || Boolean(res.local_only));
-      notifySaved(res.local_only ? "Updated on this device" : "Saved");
+      const res = await saveWithRetry(
+        `delete watchlist group ${groupId}`,
+        () => api.deleteWatchlistGroup(groupId),
+        {
+          onSaved: (saved) => {
+            setGroups((prev) => prev.filter((g) => g.id !== groupId));
+            if (selectedGroupId === groupId) setSelectedGroupId(null);
+            setLocalOnly((value) => value || Boolean(saved.local_only));
+          },
+        },
+      );
       if (res.local_only) setMessage(res.message);
     } catch (err) {
-      notifySaveError("Save failed");
-      setError(err instanceof Error ? err.message : "Could not delete group.");
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
   async function handleRenameGroup(group: WatchlistGroup) {
     const name = window.prompt("Rename watchlist group", group.name)?.trim();
     if (!name || name === group.name) return;
-    notifySaving("Saving...");
     try {
-      const res = await api.updateWatchlistGroup(group.id, { name });
-      setGroups((prev) => prev.map((item) => item.id === group.id ? res.item : item));
-      setLocalOnly((value) => value || Boolean(res.local_only));
-      notifySaved(res.local_only ? "Saved on this device" : "Saved");
+      const res = await saveWithRetry(
+        `rename watchlist group ${group.id}`,
+        () => api.updateWatchlistGroup(group.id, { name }),
+        {
+          onSaved: (saved) => {
+            setGroups((prev) => prev.map((item) => (item.id === group.id ? saved.item : item)));
+            setLocalOnly((value) => value || Boolean(saved.local_only));
+          },
+        },
+      );
       setMessage(res.message);
     } catch (cause) {
-      notifySaveError("Save failed");
-      setError(cause instanceof Error ? cause.message : "Could not rename this group.");
+      setError(`Save failed: ${formatSaveErrorReason(cause)}`);
     }
   }
 
   async function handleToggleStockInGroup(group: WatchlistGroup, sym: string) {
     const upper = sym.toUpperCase();
     const inGroup = group.symbols.some((s) => s.toUpperCase() === upper);
-    notifySaving("Saving...");
     try {
-      const res = inGroup
-        ? await api.removeStockFromWatchlistGroup(group.id, upper)
-        : await api.addStockToWatchlistGroup(group.id, upper);
-      setGroups((prev) => prev.map((g) => (g.id === group.id ? res.item : g)));
-      setLocalOnly((value) => value || Boolean(res.local_only));
+      const res = await saveWithRetry(
+        `watchlist group stock ${upper}`,
+        () =>
+          inGroup
+            ? api.removeStockFromWatchlistGroup(group.id, upper)
+            : api.addStockToWatchlistGroup(group.id, upper),
+        {
+          onSaved: (saved) => {
+            setGroups((prev) => prev.map((g) => (g.id === group.id ? saved.item : g)));
+            setLocalOnly((value) => value || Boolean(saved.local_only));
+          },
+        },
+      );
       setMessage(res.message);
-      notifySaved(res.local_only ? "Saved on this device" : "Saved");
-    } catch {
-      notifySaveError("Save failed");
+    } catch (err) {
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
@@ -278,33 +295,39 @@ export function Watchlist() {
     const sym = (alertSymbol || stocks[0]?.symbol || "").trim().toUpperCase();
     const priceNum = Number(alertPrice);
     if (!sym || !Number.isFinite(priceNum) || priceNum <= 0) return;
-    notifySaving("Saving...");
     try {
-      const res = await api.createAlert({
-        symbol: sym,
-        condition: alertCondition,
-        target_price: priceNum,
-        note: alertNote.trim() || undefined,
-      });
-      setAlerts((prev) => [res.item, ...prev]);
-      setAlertPrice("");
-      setAlertNote("");
-      notifySaved("Saved");
+      const res = await saveWithRetry(
+        `create price alert ${sym}`,
+        () =>
+          api.createAlert({
+            symbol: sym,
+            condition: alertCondition,
+            target_price: priceNum,
+            note: alertNote.trim() || undefined,
+          }),
+        {
+          onSaved: (saved) => {
+            setAlerts((prev) => [saved.item, ...prev]);
+            setAlertPrice("");
+            setAlertNote("");
+          },
+        },
+      );
       setMessage(res.message);
     } catch (err) {
-      notifySaveError("Save failed");
-      setError(err instanceof Error ? err.message : "Could not create alert.");
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 
   async function handleDeleteAlert(alertId: number) {
-    notifySaving("Saving...");
     try {
-      await api.deleteAlert(alertId);
-      setAlerts((prev) => prev.filter((a) => a.id !== alertId));
-      notifySaved("Saved");
-    } catch {
-      notifySaveError("Save failed");
+      await saveWithRetry(`delete price alert ${alertId}`, () => api.deleteAlert(alertId), {
+        onSaved: () => {
+          setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+        },
+      });
+    } catch (err) {
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
     }
   }
 

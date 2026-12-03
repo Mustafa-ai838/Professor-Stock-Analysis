@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import os
 import secrets
@@ -95,7 +96,20 @@ from ..services.user_settings import (
 )
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False)
+
+
+def _commit_with_log(db: Session, action: str, user_id: int) -> None:
+    try:
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        logger.exception("Database save failed during %s (user_id=%s): %s", action, user_id, type(error).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Database save failed ({action}): {type(error).__name__}.",
+        ) from error
 DEMO_USER_ID = 1
 DEMO_USER_EMAIL = "guest@demo.invalid"
 provider = get_market_data_provider()
@@ -362,7 +376,7 @@ def _require_persistent_account_db() -> None:
     if is_ephemeral_storage():
         raise HTTPException(
             status_code=503,
-            detail="User accounts require a permanent database (set DATABASE_URL in Vercel Environment Variables; temporary /tmp storage is disabled for accounts).",
+            detail="User accounts require a permanent shared PostgreSQL database. Configure DATABASE_URL; hosted SQLite storage is temporary and disabled for accounts.",
         )
 
 
@@ -1159,19 +1173,7 @@ def save_screener_settings(
     record.settings_json = json.dumps(merged)
     record.updated_at = utc_now()
 
-    if "sectorReturnsKingsOnly" in incoming or "sectorReturnsTopN" in incoming:
-        pref = get_or_create_preference(db, user.id)
-        sr_curr = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
-        if "sectorReturnsKingsOnly" in incoming:
-            val = incoming["sectorReturnsKingsOnly"]
-            sr_curr["kingsOnly"] = val if isinstance(val, bool) else str(val).lower() != "false"
-        if incoming.get("sectorReturnsTopN") in {"3", "5", "all"}:
-            sr_curr["topN"] = incoming["sectorReturnsTopN"]
-        sr_curr["settingsVersion"] = CURRENT_SETTINGS_VERSION
-        pref.sector_returns_json = json.dumps(sr_curr)
-        pref.updated_at = utc_now()
-
-    db.commit()
+    _commit_with_log(db, "save screener settings", user.id)
     return {
         "message": "Screener settings saved.",
         "settings": merged,
@@ -1380,7 +1382,7 @@ def add_watchlist(
         if existing:
             raise HTTPException(status_code=409, detail=f"{stock.symbol} is already in your watchlist.")
         db.add(WatchlistStock(user_id=user.id, stock_id=stock.id))
-        db.commit()
+        _commit_with_log(db, f"add watchlist {stock.symbol}", user.id)
         return {
             "message": f"{stock.symbol} added to watchlist.",
             "symbol": stock.symbol,
@@ -1396,7 +1398,7 @@ def add_watchlist(
     if existing:
         raise HTTPException(status_code=409, detail=f"{stock.symbol} is already in your watchlist.")
     db.add(WatchlistStock(user_id=user.id, stock_id=stock.id))
-    db.commit()
+    _commit_with_log(db, f"add watchlist {stock.symbol}", user.id)
     return {
         "message": f"{stock.symbol} added to watchlist.",
         "symbol": stock.symbol,
@@ -1437,7 +1439,7 @@ def set_watchlist_favorite(
     pref.favorite_stocks_json = json.dumps(sorted(fav_stocks))
     pref.updated_at = utc_now()
 
-    db.commit()
+    _commit_with_log(db, f"toggle watchlist favorite {stock.symbol}", user.id)
     return {
         "symbol": stock.symbol,
         "is_favorite": bool(entry.is_favorite),
@@ -1462,7 +1464,7 @@ def remove_watchlist(
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{stock.symbol} is not in your watchlist.")
     db.delete(entry)
-    db.commit()
+    _commit_with_log(db, f"remove watchlist {stock.symbol}", user.id)
     return {"message": f"{stock.symbol} removed from watchlist."}
 
 
@@ -1558,7 +1560,7 @@ def add_holding(
                 shares=payload.shares,
                 average_cost=payload.average_cost,
             ))
-        db.commit()
+        _commit_with_log(db, f"save portfolio holding {stock.symbol}", user.id)
         return {"message": f"{stock.symbol} holding saved."}
 
     stock = db.scalar(select(Stock).where(Stock.symbol == payload.symbol.upper()))
@@ -1578,7 +1580,7 @@ def add_holding(
             shares=payload.shares,
             average_cost=payload.average_cost,
         ))
-    db.commit()
+    _commit_with_log(db, f"save portfolio holding {stock.symbol}", user.id)
     return {"message": f"{stock.symbol} holding saved."}
 
 
@@ -1596,7 +1598,7 @@ def remove_holding(
     if holding is None:
         raise HTTPException(status_code=404, detail=f"{symbol.upper()} is not in your portfolio.")
     db.delete(holding)
-    db.commit()
+    _commit_with_log(db, f"remove portfolio holding {symbol.upper()}", user.id)
     return {"message": f"{symbol.upper()} removed from portfolio."}
 
 
@@ -1644,26 +1646,22 @@ def save_preferences(
         existing_chart = safe_json_loads(pref.chart_settings, {})
         incoming_chart = safe_json_loads(payload.chart_settings, {})
         if isinstance(existing_chart, dict) and isinstance(incoming_chart, dict) and incoming_chart:
-            merged_chart = {**existing_chart, **incoming_chart}
+            sanitized_chart = {
+                k: v for k, v in incoming_chart.items() if k not in {"favoriteSectors", "lastSector"}
+            }
+            merged_chart = {**existing_chart, **sanitized_chart}
             merged_chart["settingsVersion"] = CURRENT_SETTINGS_VERSION
             pref.chart_settings = json.dumps(merged_chart)
-            if isinstance(incoming_chart.get("favoriteSectors"), list):
-                pref.favorite_sectors_json = json.dumps(normalize_string_list(incoming_chart["favoriteSectors"]))
-            if isinstance(incoming_chart.get("lastSector"), str):
-                app_cfg = safe_json_loads(pref.app_settings_json, {})
-                app_cfg["lastSector"] = incoming_chart["lastSector"]
-                app_cfg["settingsVersion"] = CURRENT_SETTINGS_VERSION
-                pref.app_settings_json = json.dumps(app_cfg)
         else:
             pref.chart_settings = payload.chart_settings
 
     if payload.favorite_sectors is not None:
         clean_secs = normalize_string_list(payload.favorite_sectors)
         pref.favorite_sectors_json = json.dumps(clean_secs)
-        chart_dict = safe_json_loads(pref.chart_settings, {})
-        chart_dict["favoriteSectors"] = clean_secs
-        chart_dict["settingsVersion"] = CURRENT_SETTINGS_VERSION
-        pref.chart_settings = json.dumps(chart_dict)
+        existing_chart = safe_json_loads(pref.chart_settings, {})
+        if isinstance(existing_chart, dict) and "favoriteSectors" in existing_chart:
+            existing_chart.pop("favoriteSectors", None)
+            pref.chart_settings = json.dumps(existing_chart)
 
     if payload.favorite_stocks is not None:
         clean_syms = normalize_symbol_list(payload.favorite_stocks)
@@ -1685,15 +1683,10 @@ def save_preferences(
         existing_app = migrate_fill_missing(safe_json_loads(pref.app_settings_json, {}), DEFAULT_APP_SETTINGS)
         merged_app = {**existing_app, **payload.app_settings, "settingsVersion": CURRENT_SETTINGS_VERSION}
         pref.app_settings_json = json.dumps(merged_app)
-        if isinstance(merged_app.get("lastSector"), str):
-            chart_dict = safe_json_loads(pref.chart_settings, {})
-            chart_dict["lastSector"] = merged_app["lastSector"]
-            chart_dict["settingsVersion"] = CURRENT_SETTINGS_VERSION
-            pref.chart_settings = json.dumps(chart_dict)
 
     pref.settings_version = CURRENT_SETTINGS_VERSION
     pref.updated_at = utc_now()
-    db.commit()
+    _commit_with_log(db, "save preferences", user.id)
     db_favs = _user_db_favorite_stocks(db, user.id)
     out = build_migrated_preference_payload(pref, db_favs)
     out["message"] = "Preferences saved."
@@ -1740,11 +1733,11 @@ def toggle_favorite_sector(
     elif not next_fav:
         current = [s for s in current if s != sector_name]
     pref.favorite_sectors_json = json.dumps(current)
-    existing_chart["favoriteSectors"] = current
-    existing_chart["settingsVersion"] = CURRENT_SETTINGS_VERSION
-    pref.chart_settings = json.dumps(existing_chart)
+    if isinstance(existing_chart, dict) and "favoriteSectors" in existing_chart:
+        existing_chart.pop("favoriteSectors", None)
+        pref.chart_settings = json.dumps(existing_chart)
     pref.updated_at = utc_now()
-    db.commit()
+    _commit_with_log(db, f"toggle favorite sector {sector_name}", user.id)
     return {
         "sector": sector_name,
         "is_favorite": sector_name in current,
@@ -1782,7 +1775,7 @@ def toggle_favorite_stock(
         if wl_entry is not None:
             wl_entry.is_favorite = next_fav
 
-    db.commit()
+    _commit_with_log(db, f"toggle favorite stock {symbol}", user.id)
     return {
         "symbol": symbol,
         "is_favorite": next_fav,
@@ -1819,7 +1812,6 @@ def save_sector_returns_settings(
 ):
     user = _get_user(db, credentials)
     pref = get_or_create_preference(db, user.id)
-    scr = get_or_create_screener_setting(db, user.id)
     sr_data = migrate_fill_missing(safe_json_loads(pref.sector_returns_json, {}), DEFAULT_SECTOR_RETURNS_SETTINGS)
     if payload.kingsOnly is not None:
         sr_data["kingsOnly"] = bool(payload.kingsOnly)
@@ -1829,13 +1821,7 @@ def save_sector_returns_settings(
     sr_data["settingsVersion"] = CURRENT_SETTINGS_VERSION
     pref.sector_returns_json = json.dumps(sr_data)
     pref.updated_at = utc_now()
-
-    scr_data = safe_json_loads(scr.settings_json, {})
-    scr_data["sectorReturnsKingsOnly"] = str(sr_data["kingsOnly"]).lower()
-    scr_data["sectorReturnsTopN"] = sr_data["topN"]
-    scr.settings_json = json.dumps(scr_data)
-    scr.updated_at = utc_now()
-    db.commit()
+    _commit_with_log(db, "save sector returns settings", user.id)
     return {"settings": sr_data, "message": "Sector returns settings saved."}
 
 
@@ -1887,7 +1873,7 @@ def create_watchlist_group(
     db.flush()
     for sym in normalize_symbol_list(payload.symbols):
         db.add(WatchlistGroupItem(group_id=group.id, symbol=sym))
-    db.commit()
+    _commit_with_log(db, f"create watchlist group {name}", user.id)
     db.refresh(group)
     return {"item": _group_dict(group), "message": f"Watchlist group '{name}' created."}
 
@@ -1918,7 +1904,7 @@ def update_watchlist_group(
         for sym in wanted:
             if sym not in existing_by_sym:
                 db.add(WatchlistGroupItem(group_id=group.id, symbol=sym))
-    db.commit()
+    _commit_with_log(db, f"update watchlist group {group_id}", user.id)
     db.refresh(group)
     return {"item": _group_dict(group), "message": "Watchlist group updated."}
 
@@ -1935,7 +1921,7 @@ def delete_watchlist_group(
         raise HTTPException(status_code=404, detail="Watchlist group not found.")
     name = group.name
     db.delete(group)
-    db.commit()
+    _commit_with_log(db, f"delete watchlist group {group_id}", user.id)
     return {"message": f"Watchlist group '{name}' deleted."}
 
 
@@ -1957,7 +1943,7 @@ def add_stock_to_watchlist_group(
     symbol = payload.symbol.strip().upper()
     if not any(it.symbol.upper() == symbol for it in group.items):
         db.add(WatchlistGroupItem(group_id=group.id, symbol=symbol))
-        db.commit()
+        _commit_with_log(db, f"add {symbol} to watchlist group {group_id}", user.id)
         db.refresh(group)
     return {"item": _group_dict(group), "message": f"{symbol} added to {group.name}."}
 
@@ -1981,7 +1967,7 @@ def remove_stock_from_watchlist_group(
     item = next((it for it in group.items if it.symbol.upper() == normalized), None)
     if item is not None:
         db.delete(item)
-        db.commit()
+        _commit_with_log(db, f"remove {normalized} from watchlist group {group_id}", user.id)
         db.refresh(group)
     return {"item": _group_dict(group), "message": f"{normalized} removed from {group.name}."}
 
@@ -2028,7 +2014,7 @@ def create_price_alert(
         is_active=True,
     )
     db.add(alert)
-    db.commit()
+    _commit_with_log(db, f"create alert {alert.symbol}", user.id)
     db.refresh(alert)
     return {"item": _alert_dict(alert), "message": f"Price alert saved for {alert.symbol}."}
 
@@ -2052,7 +2038,7 @@ def update_price_alert(
         alert.note = payload.note.strip() or None
     if payload.is_active is not None:
         alert.is_active = bool(payload.is_active)
-    db.commit()
+    _commit_with_log(db, f"update alert {alert_id}", user.id)
     db.refresh(alert)
     return {"item": _alert_dict(alert), "message": "Price alert updated."}
 
@@ -2068,7 +2054,7 @@ def delete_price_alert(
     if alert is None:
         raise HTTPException(status_code=404, detail="Price alert not found.")
     db.delete(alert)
-    db.commit()
+    _commit_with_log(db, f"delete alert {alert_id}", user.id)
     return {"message": "Price alert deleted."}
 
 
@@ -2537,7 +2523,7 @@ def save_stock_note(
     else:
         row.text = payload.text
         row.updated_at = utc_now()
-    db.commit()
+    _commit_with_log(db, f"save stock note {normalized}", user.id)
     db.refresh(row)
     return {
         "symbol": normalized,

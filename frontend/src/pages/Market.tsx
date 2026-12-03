@@ -12,7 +12,7 @@ import {
   isKse100Symbol,
   type OpenChartWithOption,
 } from "../config/chartConfig";
-import { notifySaveError, notifySaved, notifySaving, scopedCacheKey, writeCachedJson } from "../services/persistence";
+import { formatSaveErrorReason, saveWithRetry, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail, WatchlistGroup } from "../types";
 import { formatDataUnavailableLabel, formatMarketClosedLabel, formatNumber, LoadingState } from "../components/ui";
 import { matchesSectorFilter } from "../config/sectorMapping";
@@ -335,59 +335,60 @@ export function Market() {
   const favoriteSectorsRef = useRef(favoriteSectors);
   favoriteSectorsRef.current = favoriteSectors;
 
-  const persistChartSettings = useCallback(
-    (
-      nextIndicators: ChartIndicatorsState,
-      nextTf: string,
-      nextFavSectors?: string[],
-      nextSector?: string,
-      nextOpenWith?: OpenChartWithOption,
-      nextLastViewed?: string,
-    ) => {
-      const favs = nextFavSectors ?? favoriteSectorsRef.current;
-      const sectorVal = nextSector ?? selectedSectorRef.current;
-      const openWithVal = nextOpenWith ?? openChartWithRef.current;
-      const lastSymVal = nextLastViewed ?? lastViewedSymbolRef.current;
+  const persistChartVisualSettings = useCallback(
+    (nextIndicators: ChartIndicatorsState, nextTf: string) => {
       const payload: PersistedChartSettings = {
         settingsVersion: SETTINGS_VERSION,
         indicators: nextIndicators,
         timeframe: nextTf,
-        favoriteSectors: favs,
-        lastSector: sectorVal,
-        openChartWith: openWithVal,
-        lastViewedSymbol: lastSymVal,
         rightPanel: rightPanelRef.current,
         focusMode: focusModeRef.current,
         updatedAt: Date.now(),
       };
       const json = JSON.stringify(payload);
-      try {
-        localStorage.setItem(chartSettingsStorageKey(), json);
-        localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, json);
-        localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(favs));
-        writeCachedJson(scopedCacheKey(APP_CHART_CACHE_PREFIX), {
-          settingsVersion: SETTINGS_VERSION,
-          openChartWith: openWithVal,
-          lastViewedSymbol: lastSymVal,
-          lastSector: sectorVal,
-        });
-      } catch {
-        // ignore
-      }
-      notifySaving("Saving...");
-      api
-        .savePreferences({
-          chart_settings: json,
-          favorite_sectors: favs,
-          app_settings: {
-            settingsVersion: SETTINGS_VERSION,
-            openChartWith: openWithVal,
-            lastViewedSymbol: lastSymVal,
-            lastSector: sectorVal,
+      void saveWithRetry(
+        "chart visual settings",
+        () => api.savePreferences({ chart_settings: json }),
+        {
+          onSaved: () => {
+            try {
+              localStorage.setItem(chartSettingsStorageKey(), json);
+              localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, json);
+            } catch {
+              // ignore storage errors
+            }
           },
-        })
-        .then(() => notifySaved("Saved"))
-        .catch(() => notifySaveError("Save failed"));
+        },
+      ).catch(() => {
+        // saveWithRetry already logs real cause and updates save badge
+      });
+    },
+    [],
+  );
+
+  const persistAppSettingPatch = useCallback(
+    (patch: { openChartWith?: OpenChartWithOption; lastViewedSymbol?: string; lastSector?: string }, contextLabel: string) => {
+      const appPatch = { settingsVersion: SETTINGS_VERSION, ...patch };
+      void saveWithRetry(
+        contextLabel,
+        () => api.savePreferences({ app_settings: appPatch }),
+        {
+          onSaved: () => {
+            try {
+              writeCachedJson(scopedCacheKey(APP_CHART_CACHE_PREFIX), {
+                settingsVersion: SETTINGS_VERSION,
+                openChartWith: patch.openChartWith ?? openChartWithRef.current,
+                lastViewedSymbol: patch.lastViewedSymbol ?? lastViewedSymbolRef.current,
+                lastSector: patch.lastSector ?? selectedSectorRef.current,
+              });
+            } catch {
+              // ignore storage errors
+            }
+          },
+        },
+      ).catch(() => {
+        // saveWithRetry already logs real cause and updates save badge
+      });
     },
     [],
   );
@@ -804,8 +805,8 @@ export function Market() {
   const persistPanelState = useCallback((panel: RightPanel | null, focus: boolean) => {
     rightPanelRef.current = panel;
     focusModeRef.current = focus;
-    persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current);
-  }, [persistChartSettings]);
+    persistChartVisualSettings(indicatorsRef.current, timeframeRef.current);
+  }, [persistChartVisualSettings]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -908,32 +909,25 @@ export function Market() {
     setLastViewedSymbol(upper);
     lastViewedSymbolRef.current = upper;
     setSearchParams({ symbol: upper }, { replace: true });
-    persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current, selectedSectorRef.current, openChartWithRef.current, upper);
+    persistAppSettingPatch({ lastViewedSymbol: upper }, "chart lastViewedSymbol");
   };
 
   const handleSelectSector = useCallback(
     (nextSector: string) => {
       setSelectedSector(nextSector);
       selectedSectorRef.current = nextSector;
-      persistChartSettings(indicatorsRef.current, timeframeRef.current, favoriteSectorsRef.current, nextSector);
+      persistAppSettingPatch({ lastSector: nextSector }, "chart lastSector");
     },
-    [persistChartSettings],
+    [persistAppSettingPatch],
   );
 
   const handleSetOpenChartWith = useCallback(
     (mode: OpenChartWithOption) => {
       setOpenChartWith(mode);
       openChartWithRef.current = mode;
-      persistChartSettings(
-        indicatorsRef.current,
-        timeframeRef.current,
-        favoriteSectorsRef.current,
-        selectedSectorRef.current,
-        mode,
-        lastViewedSymbolRef.current,
-      );
+      persistAppSettingPatch({ openChartWith: mode }, "chart default openChartWith");
     },
-    [persistChartSettings],
+    [persistAppSettingPatch],
   );
 
   const favoriteSectorSet = useMemo(() => new Set(favoriteSectors), [favoriteSectors]);
@@ -948,23 +942,28 @@ export function Market() {
   const handleToggleFavoriteSector = useCallback(
     (sectorName: string) => {
       if (sectorName === "Any Sector") return;
-      const current = favoriteSectorsRef.current;
-      const exists = current.includes(sectorName);
+      const prevFavs = favoriteSectorsRef.current;
+      const exists = prevFavs.includes(sectorName);
       const nextFavs = exists
-        ? current.filter((s) => s !== sectorName)
-        : [...current, sectorName];
+        ? prevFavs.filter((s) => s !== sectorName)
+        : [...prevFavs, sectorName];
       favoriteSectorsRef.current = nextFavs;
       setFavoriteSectors(nextFavs);
-      notifySaving("Saving...");
-      api
-        .toggleFavoriteSector(sectorName, !exists)
-        .then(() => {
-          localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(nextFavs));
-          notifySaved("Saved");
-        })
-        .catch(() => {
-          notifySaveError("Save failed");
-        });
+      void saveWithRetry(
+        `sector star ${sectorName}`,
+        () => api.toggleFavoriteSector(sectorName, !exists),
+        {
+          onSaved: (res) => {
+            const confirmed = res.favorite_sectors ?? nextFavs;
+            favoriteSectorsRef.current = confirmed;
+            setFavoriteSectors(confirmed);
+            localStorage.setItem(favoriteSectorsStorageKey(), JSON.stringify(confirmed));
+          },
+        },
+      ).catch(() => {
+        favoriteSectorsRef.current = prevFavs;
+        setFavoriteSectors(prevFavs);
+      });
     },
     [],
   );
@@ -1067,21 +1066,26 @@ export function Market() {
     setWatchlistStocks((prev) =>
       prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: nextFav } : s)),
     );
-    notifySaving("Saving...");
     try {
-      const res = await api.toggleWatchlistFavorite(symbolToToggle, nextFav);
-      setWatchlistStocks((prev) =>
-        prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: res.is_favorite } : s)),
+      const res = await saveWithRetry(
+        `watchlist favorite ${symbolToToggle}`,
+        () => api.toggleWatchlistFavorite(symbolToToggle, nextFav),
+        {
+          onSaved: (saved) => {
+            setWatchlistStocks((prev) =>
+              prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: saved.is_favorite } : s)),
+            );
+          },
+        },
       );
-      notifySaved("Saved");
+      return res;
     } catch (err) {
       setWatchlistStocks((prev) =>
         prev.map((s) => (s.symbol === symbolToToggle ? { ...s, is_favorite: currentFavorite } : s)),
       );
-      notifySaveError("Save failed");
       setWlNotice({
         kind: "error",
-        text: err instanceof Error ? err.message : `Could not update favourite for ${symbolToToggle}.`,
+        text: `Save failed: ${formatSaveErrorReason(err)}`,
       });
     }
   }
@@ -1121,18 +1125,22 @@ export function Market() {
   async function handleCreateGroup() {
     const clean = newGroupName.trim();
     if (!clean) return;
-    notifySaving("Saving...");
     try {
       const initialSyms = !isKse100Symbol(selectedSymbol) ? [selectedSymbol] : [];
-      const res = await api.createWatchlistGroup(clean, initialSyms);
-      setWatchlistGroups((prev) => [...prev, res.item]);
-      setActiveGroupId(res.item.id);
-      setNewGroupName("");
-      setShowGroupCreate(false);
-      notifySaved("Saved");
+      await saveWithRetry(
+        `create watchlist group ${clean}`,
+        () => api.createWatchlistGroup(clean, initialSyms),
+        {
+          onSaved: (res) => {
+            setWatchlistGroups((prev) => [...prev, res.item]);
+            setActiveGroupId(res.item.id);
+            setNewGroupName("");
+            setShowGroupCreate(false);
+          },
+        },
+      );
     } catch (err) {
-      notifySaveError("Save failed");
-      setWlNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not create group." });
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
     }
   }
 
@@ -1218,7 +1226,7 @@ export function Market() {
       ],
     };
     setIndicators(next);
-    persistChartSettings(next, timeframe);
+    persistChartVisualSettings(next, timeframe);
   };
 
   const handleRemoveMa = (id: string) => {
@@ -1227,7 +1235,7 @@ export function Market() {
       mas: indicators.mas.filter((m) => m.id !== id),
     };
     setIndicators(next);
-    persistChartSettings(next, timeframe);
+    persistChartVisualSettings(next, timeframe);
   };
 
   const handleToggleIndicator = (kind: "bollinger" | "rsi" | "volume", enabled: boolean) => {
@@ -1236,17 +1244,17 @@ export function Market() {
       [kind]: { ...indicators[kind], enabled },
     };
     setIndicators(next);
-    persistChartSettings(next, timeframe);
+    persistChartVisualSettings(next, timeframe);
   };
 
   const handleSelectTimeframe = (tf: string) => {
     setTimeframe(tf);
-    persistChartSettings(indicators, tf);
+    persistChartVisualSettings(indicators, tf);
   };
 
   const handleUpdateIndicators = (next: ChartIndicatorsState) => {
     setIndicators(next);
-    persistChartSettings(next, timeframe);
+    persistChartVisualSettings(next, timeframe);
   };
 
   const handleOpenGlobalSettings = () => {
@@ -1920,12 +1928,16 @@ export function Market() {
                         event.stopPropagation();
                         const symbol = stock.symbol.toUpperCase();
                         const isFavorite = favoriteStockSymbols.has(symbol);
-                        notifySaving("Saving...");
-                        void api.toggleFavoriteStock(symbol, !isFavorite).then((res) => {
-                          setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
-                          setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
-                          notifySaved("Saved");
-                        }).catch(() => notifySaveError("Save failed"));
+                        void saveWithRetry(
+                          `sector panel stock star ${symbol}`,
+                          () => api.toggleFavoriteStock(symbol, !isFavorite),
+                          {
+                            onSaved: (res) => {
+                              setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
+                              setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
+                            },
+                          },
+                        ).catch(() => {});
                       }}
                     />
                     <b>{stock.symbol}</b>

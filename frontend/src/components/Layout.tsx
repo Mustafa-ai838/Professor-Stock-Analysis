@@ -71,6 +71,7 @@ export function Layout() {
         className={`psa-save-pill ${lightMode ? "is-light" : "is-dark"} is-${saveBadge.status}`}
         role="status"
         aria-live="polite"
+        title={saveBadge.label || "Saved"}
       >
         {saveBadge.status === "saved" && <Check size={11} />}
         <span>{saveBadge.label || "Saved"}</span>

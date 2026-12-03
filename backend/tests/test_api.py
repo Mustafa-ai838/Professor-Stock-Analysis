@@ -203,6 +203,19 @@ class ProfessorStockApiTests(unittest.TestCase):
             eph_login = self.client.post("/api/auth/login", json={"email": email, "password": "temporary-test-password"})
             self.assertEqual(eph_login.status_code, 503)
 
+    def test_hosted_sqlite_is_not_reported_as_persistent(self):
+        from unittest.mock import patch
+        from app.database.session import is_ephemeral_storage, storage_backend_label
+
+        with patch("app.database.session.DATABASE_URL", "sqlite:///./professor_stocks.db"):
+            with patch.dict(os.environ, {"RENDER": "true"}, clear=True):
+                self.assertTrue(is_ephemeral_storage())
+                self.assertEqual(storage_backend_label(), "sqlite_ephemeral_host")
+
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(is_ephemeral_storage())
+                self.assertEqual(storage_backend_label(), "sqlite_local")
+
     def test_gics_sector_filter_maps_materials_and_consumer_discretionary(self):
         materials = self.client.get("/api/screener", params={"sector": "Materials"})
         self.assertEqual(materials.status_code, 200)

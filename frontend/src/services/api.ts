@@ -155,226 +155,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function isWatchlistGroup(value: unknown): value is WatchlistGroup {
-  return isRecord(value) &&
-    typeof value.id === "number" &&
-    typeof value.name === "string" &&
-    typeof value.sort_order === "number" &&
-    Array.isArray(value.symbols) &&
-    value.symbols.every((symbol) => typeof symbol === "string") &&
-    typeof value.created_at === "string";
-}
-
-function localGroupId(name: string): number {
-  let hash = 5381;
-  for (const character of name.toLowerCase()) hash = (hash * 33) ^ character.charCodeAt(0);
-  return -Math.max(1, Math.abs(hash));
-}
-
-function canUseLocalMutationFallback(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 0 || error.status === 404 || error.status >= 500);
-}
-
-async function applyLocalGroupMutation(path: string, options: RequestInit): Promise<unknown> {
-  const cacheKey = "api:/watchlist/groups";
-  const cached = await readLocalRecord<unknown>(cacheKey);
-  const groups = isRecord(cached) && Array.isArray(cached.items)
-    ? cached.items.filter(isWatchlistGroup)
-    : [];
-  const route = path.split("?")[0];
-  const payload = typeof options.body === "string" ? JSON.parse(options.body) as unknown : undefined;
-  let nextGroups = [...groups];
-  let item: WatchlistGroup | undefined;
-  let message = "";
-
-  if (route === "/watchlist/groups" && options.method === "POST") {
-    if (!isRecord(payload) || typeof payload.name !== "string" || !payload.name.trim()) {
-      throw new ApiError("A group name is required.", 422);
-    }
-    const name = payload.name.trim();
-    if (groups.some((group) => group.name.toLowerCase() === name.toLowerCase())) {
-      throw new ApiError(`Group '${name}' already exists on this device.`, 409);
-    }
-    const symbols = Array.isArray(payload.symbols)
-      ? Array.from(new Set(payload.symbols.filter((symbol): symbol is string => typeof symbol === "string").map((symbol) => symbol.trim().toUpperCase()).filter(Boolean)))
-      : [];
-    item = {
-      id: localGroupId(name),
-      name,
-      sort_order: groups.length,
-      symbols,
-      created_at: new Date().toISOString(),
-    };
-    nextGroups.push(item);
-    message = `Group '${name}' is saved on this device only; the server did not confirm the save.`;
-  } else {
-    const id = Number(route.split("/")[3]);
-    const groupIndex = nextGroups.findIndex((group) => group.id === id);
-    if (groupIndex < 0) throw new ApiError("The group is not available in the local snapshot.", 404);
-    const group = nextGroups[groupIndex];
-    if (route === `/watchlist/groups/${id}` && options.method === "DELETE") {
-      nextGroups = nextGroups.filter((_, index) => index !== groupIndex);
-      message = `Group '${group.name}' was removed from this device only; server deletion was not confirmed.`;
-    } else if (route === `/watchlist/groups/${id}` && options.method === "PATCH") {
-      if (!isRecord(payload)) throw new ApiError("Invalid group update.", 422);
-      const name = typeof payload.name === "string" ? payload.name.trim() : group.name;
-      if (!name) throw new ApiError("A group name is required.", 422);
-      if (nextGroups.some((other) => other.id !== id && other.name.toLowerCase() === name.toLowerCase())) {
-        throw new ApiError(`Group '${name}' already exists on this device.`, 409);
-      }
-      const symbols = Array.isArray(payload.symbols)
-        ? Array.from(new Set(payload.symbols.filter((symbol): symbol is string => typeof symbol === "string").map((symbol) => symbol.trim().toUpperCase()).filter(Boolean)))
-        : group.symbols;
-      item = { ...group, name, symbols };
-      nextGroups[groupIndex] = item;
-      message = `Group '${name}' was updated on this device only; the server did not confirm the save.`;
-    } else if (route === `/watchlist/groups/${id}/stocks` && options.method === "POST") {
-      if (!isRecord(payload) || typeof payload.symbol !== "string" || !payload.symbol.trim()) {
-        throw new ApiError("A stock symbol is required.", 422);
-      }
-      const symbol = payload.symbol.trim().toUpperCase();
-      item = { ...group, symbols: Array.from(new Set([...group.symbols, symbol])) };
-      nextGroups[groupIndex] = item;
-      message = `${symbol} was added to ${group.name} on this device only; the server did not confirm the save.`;
-    } else if (route.startsWith(`/watchlist/groups/${id}/stocks/`) && options.method === "DELETE") {
-      const symbol = decodeURIComponent(route.split("/").pop() ?? "").toUpperCase();
-      item = { ...group, symbols: group.symbols.filter((entry) => entry.toUpperCase() !== symbol) };
-      nextGroups[groupIndex] = item;
-      message = `${symbol} was removed from ${group.name} on this device only; the server did not confirm the save.`;
-    } else {
-      throw new ApiError("This group operation is not available locally.", 404);
-    }
-  }
-
-  const result = { items: nextGroups, local_only: true };
-  await writeLocalRecord(cacheKey, result);
-  return route === "/watchlist/groups" && options.method === "POST"
-    ? { item, message, local_only: true }
-    : options.method === "DELETE" && route === `/watchlist/groups/${Number(route.split("/")[3])}`
-      ? { message, local_only: true }
-      : { item, message, local_only: true };
-}
-
-function parseIsoMs(value: unknown): number {
-  if (typeof value !== "string" || !value.trim()) return 0;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function mergeLocalResponse(path: string, remoteValue: unknown, cachedValue: unknown): unknown {
-  if (!isRecord(remoteValue) || !isRecord(cachedValue)) return remoteValue;
-  const route = path.split("?")[0];
-  const remote: Record<string, unknown> = { ...remoteValue, local_only: false };
-  const remoteUpdatedMs = parseIsoMs(remote.updated_at);
-  const cachedUpdatedMs = parseIsoMs(cachedValue.updated_at);
-  const serverIsNewer = remoteUpdatedMs > 0 && cachedUpdatedMs > 0 && remoteUpdatedMs > cachedUpdatedMs;
-  if (route === "/watchlist" && Array.isArray(remote.items) && Array.isArray(cachedValue.items)) {
-    const items = new Map<string, Record<string, unknown>>();
-    const remoteSymbols = new Set<string>();
-    for (const item of cachedValue.items) {
-      if (isRecord(item) && typeof item.symbol === "string") items.set(item.symbol.toUpperCase(), item);
-    }
-    for (const item of remote.items) {
-      if (!isRecord(item) || typeof item.symbol !== "string") continue;
-      const key = item.symbol.toUpperCase();
-      remoteSymbols.add(key);
-      const previous = items.get(key);
-      items.set(key, {
-        ...previous,
-        ...item,
-        is_favorite: Boolean(item.is_favorite) || Boolean(previous?.is_favorite),
-      });
-    }
-    return { ...remote, items: Array.from(items.values()), local_only: Array.from(items.keys()).some((symbol) => !remoteSymbols.has(symbol)) };
-  }
-  if (route === "/watchlist/groups" && Array.isArray(remote.items) && Array.isArray(cachedValue.items)) {
-    const groups = new Map<string, Record<string, unknown>>();
-    const remoteNames = new Set<string>();
-    let hasLocalMembers = false;
-    for (const group of cachedValue.items) {
-      if (isRecord(group) && typeof group.name === "string") groups.set(group.name.toLowerCase(), group);
-    }
-    for (const group of remote.items) {
-      if (!isRecord(group) || typeof group.name !== "string") continue;
-      const key = group.name.toLowerCase();
-      remoteNames.add(key);
-      const previous = groups.get(key);
-      const symbols = new Set<string>();
-      for (const value of [...(Array.isArray(previous?.symbols) ? previous.symbols : []), ...(Array.isArray(group.symbols) ? group.symbols : [])]) {
-        if (typeof value === "string") symbols.add(value.toUpperCase());
-      }
-      if (Array.from(symbols).some((symbol) => !(Array.isArray(group.symbols) ? group.symbols : []).includes(symbol))) hasLocalMembers = true;
-      groups.set(key, { ...previous, ...group, symbols: Array.from(symbols) });
-    }
-    const hasLocalGroups = Array.from(groups.keys()).some((name) => !remoteNames.has(name));
-    const usedIds = new Set(
-      Array.from(groups.entries())
-        .filter(([name]) => remoteNames.has(name))
-        .map(([, group]) => Number(group.id))
-        .filter(Number.isFinite),
-    );
-    for (const [name, group] of groups) {
-      if (!remoteNames.has(name)) {
-        let id = localGroupId(String(group.name ?? name));
-        while (usedIds.has(id)) id -= 1;
-        group.id = id;
-        usedIds.add(id);
-      }
-    }
-    return { ...remote, items: Array.from(groups.values()), local_only: hasLocalGroups || hasLocalMembers };
-  }
-  if (
-    (route === "/alerts" || route === "/portfolio") &&
-    Array.isArray(remote.items) &&
-    Array.isArray(cachedValue.items)
-  ) {
-    const itemKey = route === "/portfolio"
-      ? (item: Record<string, unknown>) => String(item.symbol ?? "").toUpperCase()
-      : (item: Record<string, unknown>) => `${String(item.symbol ?? "").toUpperCase()}:${String(item.condition ?? "")}:${String(item.target_price ?? "")}:${String(item.note ?? "")}`;
-    const items = new Map<string, Record<string, unknown>>();
-    const remoteKeys = new Set<string>();
-    for (const item of cachedValue.items) {
-      if (isRecord(item)) items.set(itemKey(item), item);
-    }
-    for (const item of remote.items) {
-      if (isRecord(item)) {
-        const key = itemKey(item);
-        remoteKeys.add(key);
-        items.set(key, { ...items.get(key), ...item });
-      }
-    }
-    return { ...remote, items: Array.from(items.values()), local_only: Array.from(items.keys()).some((key) => !remoteKeys.has(key)) };
-  }
-  if (route === "/favorites") {
-    const favoriteSectors = new Set<string>();
-    const favoriteStocks = new Set<string>();
-    for (const value of [
-      ...(Array.isArray(cachedValue.favorite_sectors) ? cachedValue.favorite_sectors : []),
-      ...(Array.isArray(remote.favorite_sectors) ? remote.favorite_sectors : []),
-    ]) if (typeof value === "string") favoriteSectors.add(value);
-    for (const value of [
-      ...(Array.isArray(cachedValue.favorite_stocks) ? cachedValue.favorite_stocks : []),
-      ...(Array.isArray(remote.favorite_stocks) ? remote.favorite_stocks : []),
-    ]) if (typeof value === "string") favoriteStocks.add(value.toUpperCase());
-    return {
-      ...remote,
-      favorite_sectors: Array.from(favoriteSectors),
-      favorite_stocks: Array.from(favoriteStocks),
-      local_only: favoriteSectors.size > (Array.isArray(remote.favorite_sectors) ? remote.favorite_sectors.length : 0) ||
-        favoriteStocks.size > (Array.isArray(remote.favorite_stocks) ? remote.favorite_stocks.length : 0),
-    };
-  }
-  if (route === "/preferences" || route === "/screener/settings" || route === "/sector-returns/settings") {
-    if (serverIsNewer) return remote;
-    const hasLocalValues = Object.keys(cachedValue).some((key) => key !== "updated_at" && key !== "local_only" && JSON.stringify(cachedValue[key]) !== JSON.stringify(remoteValue[key]));
-    return { ...remote, ...cachedValue, updated_at: remote.updated_at ?? cachedValue.updated_at, storage_backend: remote.storage_backend, storage_persistent: remote.storage_persistent, local_only: hasLocalValues };
-  }
-  if (route.startsWith("/stock-notes/") && !serverIsNewer && !String(remote.text ?? "").trim() && String(cachedValue.text ?? "").trim()) {
-    return { ...remote, ...cachedValue, updated_at: remote.updated_at ?? cachedValue.updated_at, local_only: true };
-  }
-  return remote;
-}
-
 async function updateLocalCacheAfterMutation(path: string, options: RequestInit, result: unknown): Promise<void> {
   const route = path.split("?")[0];
   const cacheKey = userDataCacheKey(route);
@@ -460,14 +240,11 @@ async function cacheUserData(path: string, value: unknown): Promise<unknown> {
   const key = userDataCacheKey(path);
   if (!key) return value;
   try {
-    const cached = await readLocalRecord<unknown>(key);
-    const merged = cached === undefined ? value : mergeLocalResponse(path, value, cached);
-    await writeLocalRecord(key, merged);
-    return merged;
+    await writeLocalRecord(key, value);
   } catch (error) {
     console.error("Could not persist a local data snapshot.", error);
-    return value;
   }
+  return value;
 }
 
 async function readCachedUserData(path: string, cause: unknown): Promise<unknown> {
@@ -531,12 +308,6 @@ function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         }
         invalidateGetCache(baseResource);
         return res;
-      })
-      .catch(async (cause: unknown) => {
-        if (!path.split("?")[0].startsWith("/watchlist/groups") || !canUseLocalMutationFallback(cause)) throw cause;
-        const result = await applyLocalGroupMutation(path, { ...options, method });
-        invalidateGetCache(baseResource);
-        return result as T;
       });
   }
 

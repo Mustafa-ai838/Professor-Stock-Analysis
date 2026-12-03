@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from .base import Base
 
@@ -31,6 +32,10 @@ def _resolve_database_url() -> tuple[str, dict]:
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
     url = raw_url.strip()
+    if url.lower().startswith("psql "):
+        url = url[5:].strip()
+    if len(url) >= 2 and url[0] == url[-1] and url[0] in {"'", '"'}:
+        url = url[1:-1].strip()
     if url == "sqlite:///./professor_stocks.db" and not os.getenv("VERCEL"):
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
         local_db = (target_dir / "professor_stocks.db").as_posix()
@@ -46,24 +51,40 @@ def _resolve_database_url() -> tuple[str, dict]:
     scheme = parsed.scheme
     connect_args: dict = {}
 
-    if "+" not in scheme and scheme == "postgresql":
+    if scheme == "postgresql":
         has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
         scheme = "postgresql+psycopg2" if has_psycopg2 else "postgresql+pg8000"
+    elif scheme.startswith("postgresql+"):
+        requested_driver = scheme.split("+", 1)[1]
+        if importlib.util.find_spec(requested_driver) is None and importlib.util.find_spec("pg8000") is not None:
+            scheme = "postgresql+pg8000"
 
     if scheme.endswith("+pg8000"):
         query_items = dict(parse_qsl(parsed.query, keep_blank_values=True))
         sslmode = (query_items.pop("sslmode", "") or "").lower()
-        for unsupported in ("pgbouncer", "supa", "channel_binding", "connect_timeout", "schema"):
+        for unsupported in (
+            "pgbouncer",
+            "supa",
+            "channel_binding",
+            "connect_timeout",
+            "schema",
+            "application_name",
+            "target_session_attrs",
+            "gssencmode",
+            "requiressl",
+            "options",
+        ):
             query_items.pop(unsupported, None)
         host_lower = (parsed.hostname or "").lower()
         needs_ssl = sslmode in {"require", "verify-ca", "verify-full"} or any(
-            marker in host_lower for marker in ("supabase", "neon", "pooler", "vercel")
+            marker in host_lower for marker in ("supabase", "neon", "pooler", "vercel", "aws.")
         )
         if needs_ssl:
             ctx = ssl.create_default_context()
             if sslmode == "require" or "pooler.supabase.com" in host_lower:
                 ctx.check_hostname = True
             connect_args["ssl_context"] = ctx
+        connect_args["timeout"] = 10
         parsed = parsed._replace(scheme=scheme, query=urlencode(query_items))
         return urlunparse(parsed), connect_args
 
@@ -75,18 +96,28 @@ DATABASE_URL, connect_args = _resolve_database_url()
 
 
 def is_ephemeral_storage() -> bool:
-    return DATABASE_URL.startswith("sqlite:////tmp/")
+    hosted_environment = any(
+        os.getenv(name)
+        for name in ("VERCEL", "RENDER", "RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID")
+    )
+    return DATABASE_URL.startswith("sqlite:////tmp/") or (
+        DATABASE_URL.startswith("sqlite") and hosted_environment
+    )
 
 
 def storage_backend_label() -> str:
     if DATABASE_URL.startswith("postgresql"):
         return "postgresql"
     if is_ephemeral_storage():
-        return "sqlite_ephemeral_tmp"
+        return "sqlite_ephemeral_tmp" if DATABASE_URL.startswith("sqlite:////tmp/") else "sqlite_ephemeral_host"
     return "sqlite_local"
 
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
+_engine_kwargs: dict = {"connect_args": connect_args, "pool_pre_ping": True}
+if DATABASE_URL.startswith("postgresql") and os.getenv("VERCEL"):
+    _engine_kwargs["poolclass"] = NullPool
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

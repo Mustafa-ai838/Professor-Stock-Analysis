@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -9,9 +10,10 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..database.base import utc_now
 from ..models.chart_drawing import ChartDrawingDocument
-from .routes import _get_user, bearer
+from .routes import _commit_with_log, _get_user, bearer
 from fastapi.security import HTTPAuthorizationCredentials
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chart/drawings")
 
 
@@ -77,6 +79,6 @@ def save_chart_drawings(
     else:
         row.document_json = document_json
         row.updated_at = utc_now()
-    db.commit()
+    _commit_with_log(db, f"save chart drawings for {normalized}", user.id)
     db.refresh(row)
     return {"symbol": normalized, "drawings": payload.drawings, "hidden": payload.hidden, "updated_at": _iso(row.updated_at)}

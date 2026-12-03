@@ -28,7 +28,7 @@ import {
 import { formatTimeHHMM, hasNoQuoteData, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { SETTINGS_VERSION } from "../config/chartConfig";
 import { GICS_SECTOR_GROUPS } from "../config/sectorMapping";
-import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
+import { formatSaveErrorReason, saveWithRetry } from "../services/persistence";
 import { downloadCsv } from "../services/csv";
 import { api, ApiError } from "../services/api";
 import type { BatchQuoteItem, ScreenerResponse } from "../types";
@@ -458,7 +458,7 @@ export function Screener() {
     };
   }, []);
 
-  // Auto-save last used screener filters/sort immediately on change (debounced briefly)
+  // Auto-save last used screener filters/sort immediately on change (debounced briefly; DB first)
   useEffect(() => {
     if (!hydratedFromDbRef.current) return;
     const ts = Date.now();
@@ -471,14 +471,19 @@ export function Screener() {
       settingsVersion: SETTINGS_VERSION,
       updatedAt: ts,
     };
-    saveCachedScreenerStrategy({ ...applied, sortBy, order, updatedAt: ts });
     if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
-      notifySaving("Saving...");
-      api
-        .saveScreenerSettings(payload)
-        .then(() => notifySaved("Saved"))
-        .catch(() => notifySaveError("Save failed"));
+      void saveWithRetry(
+        "screener filters",
+        () => api.saveScreenerSettings(payload),
+        {
+          onSaved: () => {
+            saveCachedScreenerStrategy({ ...applied, sortBy, order, updatedAt: ts });
+          },
+        },
+      ).catch(() => {
+        // Error logged & badge updated by saveWithRetry
+      });
     }, 320);
     return () => {
       if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
@@ -713,30 +718,23 @@ export function Screener() {
       order,
       updatedAt: Date.now(),
     };
-    const nextList = [newEntry, ...savedStrategies.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase())];
+    const prevStrategies = savedStrategies;
+    const nextList = [newEntry, ...prevStrategies.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase())];
     setSavedStrategies(nextList);
     setStrategyName("");
     setApplied(filters);
     setCurrentPage(1);
     const payload = {
-      ...filters,
-      lastFilters: filters,
       savedStrategies: nextList,
-      sortBy,
-      order,
-      pageSize,
       settingsVersion: SETTINGS_VERSION,
       updatedAt: Date.now(),
     };
-    saveCachedScreenerStrategy({ ...filters, sortBy, order, updatedAt: payload.updatedAt });
-    notifySaving("Saving...");
     try {
-      await api.saveScreenerSettings(payload);
-      notifySaved("Saved");
+      await saveWithRetry("screener save strategy", () => api.saveScreenerSettings(payload));
       setStatusMessage(`Saved strategy "${cleanName}".`);
-    } catch {
-      notifySaveError("Save failed");
-      setStatusMessage("Saved locally (DB sync failed).");
+    } catch (cause) {
+      setSavedStrategies(prevStrategies);
+      setStatusMessage(`Could not save strategy "${cleanName}": ${formatSaveErrorReason(cause)}`);
     }
   };
 
@@ -750,14 +748,15 @@ export function Screener() {
   };
 
   const handleDeleteStrategy = async (id: string) => {
-    const nextList = savedStrategies.filter((s) => s.id !== id);
+    const prevStrategies = savedStrategies;
+    const nextList = prevStrategies.filter((s) => s.id !== id);
     setSavedStrategies(nextList);
-    notifySaving("Saving...");
     try {
-      await api.saveScreenerSettings({ savedStrategies: nextList, settingsVersion: SETTINGS_VERSION });
-      notifySaved("Saved");
+      await saveWithRetry("screener delete strategy", () =>
+        api.saveScreenerSettings({ savedStrategies: nextList, settingsVersion: SETTINGS_VERSION }),
+      );
     } catch {
-      notifySaveError("Save failed");
+      setSavedStrategies(prevStrategies);
     }
   };
 
@@ -783,35 +782,36 @@ export function Screener() {
       else next.add(upper);
       return next;
     });
-    notifySaving("Saving...");
-    api
-      .toggleFavoriteStock(upper, !currentlyFav)
-      .then((res) => {
-        setFavoriteStocks(new Set((res.favorite_stocks ?? []).map((s) => s.toUpperCase())));
-        notifySaved("Saved");
-      })
-      .catch(() => {
-        setFavoriteStocks((prev) => {
-          const next = new Set(prev);
-          if (currentlyFav) next.add(upper);
-          else next.delete(upper);
-          return next;
-        });
-        notifySaveError("Save failed");
+    void saveWithRetry(
+      `screener stock star ${upper}`,
+      () => api.toggleFavoriteStock(upper, !currentlyFav),
+      {
+        onSaved: (res) => {
+          setFavoriteStocks(new Set((res.favorite_stocks ?? []).map((s) => s.toUpperCase())));
+        },
+      },
+    ).catch(() => {
+      setFavoriteStocks((prev) => {
+        const next = new Set(prev);
+        if (currentlyFav) next.add(upper);
+        else next.delete(upper);
+        return next;
       });
+    });
   };
 
   const handleToggleSectorStar = (sectorName: string) => {
     if (!sectorName || sectorName === "All Sectors" || sectorName === "Any Sector") return;
     const isFav = favoriteSectors.includes(sectorName);
-    notifySaving("Saving...");
-    api
-      .toggleFavoriteSector(sectorName, !isFav)
-      .then((res) => {
-        setFavoriteSectors(res.favorite_sectors ?? []);
-        notifySaved("Saved");
-      })
-      .catch(() => notifySaveError("Save failed"));
+    void saveWithRetry(
+      `screener sector star ${sectorName}`,
+      () => api.toggleFavoriteSector(sectorName, !isFav),
+      {
+        onSaved: (res) => {
+          setFavoriteSectors(res.favorite_sectors ?? []);
+        },
+      },
+    ).catch(() => {});
   };
 
   const handleExportCsv = async () => {

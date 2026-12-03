@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Crown } from "lucide-react";
 import { PageHeading, Panel } from "../components/ui";
-import { notifySaveError, notifySaved, notifySaving, readCachedJson, scopedCacheKey, writeCachedJson } from "../services/persistence";
+import { readCachedJson, saveWithRetry, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import { api } from "../services/api";
 import type {
   SectorKingBlock,
@@ -316,30 +316,60 @@ export function SectorReturns() {
   });
   const userToggledRef = useRef(false);
 
-  const persistSectorReturnPrefs = (nextKingsOnly: boolean, nextTopN: TopNOption) => {
-    try {
-      localStorage.setItem(KINGS_ONLY_STORAGE_KEY, String(nextKingsOnly));
-      writeCachedJson(scopedCacheKey(TOP_N_STORAGE_PREFIX), { kingsOnly: nextKingsOnly, topN: nextTopN });
-    } catch {
-      // Ignore storage quota errors
-    }
-    notifySaving("Saving...");
-    api
-      .saveSectorReturnsSettings({ kingsOnly: nextKingsOnly, topN: nextTopN, updatedAt: Date.now() })
-      .then(() => notifySaved("Saved"))
-      .catch(() => notifySaveError("Save failed"));
-  };
-
   const handleSetKingsOnly = (nextValue: boolean) => {
     userToggledRef.current = true;
+    const prevValue = kingsOnly;
     setKingsOnly(nextValue);
-    persistSectorReturnPrefs(nextValue, topN);
+    void saveWithRetry(
+      "sector returns kingsOnly",
+      () => api.saveSectorReturnsSettings({ kingsOnly: nextValue, updatedAt: Date.now() }),
+      {
+        onSaved: (res) => {
+          const saved = res?.settings;
+          const confirmed = typeof saved?.kingsOnly === "boolean" ? saved.kingsOnly : nextValue;
+          setKingsOnly(confirmed);
+          try {
+            localStorage.setItem(KINGS_ONLY_STORAGE_KEY, String(confirmed));
+            writeCachedJson(scopedCacheKey(TOP_N_STORAGE_PREFIX), {
+              kingsOnly: confirmed,
+              topN: saved?.topN ?? topN,
+            });
+          } catch {
+            // Ignore storage quota errors
+          }
+        },
+      },
+    ).catch(() => {
+      setKingsOnly(prevValue);
+    });
   };
 
   const handleSetTopN = (nextTopN: TopNOption) => {
     userToggledRef.current = true;
+    const prevTopN = topN;
     setTopN(nextTopN);
-    persistSectorReturnPrefs(kingsOnly, nextTopN);
+    void saveWithRetry(
+      "sector returns topN",
+      () => api.saveSectorReturnsSettings({ topN: nextTopN, updatedAt: Date.now() }),
+      {
+        onSaved: (res) => {
+          const saved = res?.settings;
+          const confirmed =
+            saved?.topN === "3" || saved?.topN === "5" || saved?.topN === "all" ? saved.topN : nextTopN;
+          setTopN(confirmed);
+          try {
+            writeCachedJson(scopedCacheKey(TOP_N_STORAGE_PREFIX), {
+              kingsOnly: typeof saved?.kingsOnly === "boolean" ? saved.kingsOnly : kingsOnly,
+              topN: confirmed,
+            });
+          } catch {
+            // Ignore storage quota errors
+          }
+        },
+      },
+    ).catch(() => {
+      setTopN(prevTopN);
+    });
   };
 
   useEffect(() => {

@@ -8,6 +8,7 @@ import {
   type DrawingTool,
 } from "../../services/chartDrawings";
 import { DrawingToolbar } from "./DrawingToolbar";
+import { formatSaveErrorReason, saveWithRetry } from "../../services/persistence";
 import "./drawingTools.css";
 
 interface DrawingLayerProps {
@@ -145,13 +146,16 @@ export function DrawingLayer({
   useEffect(() => {
     if (!ready || !loadedRef.current || loadedSymbol.current !== symbol) return;
     const timer = window.setTimeout(() => {
-      void chartDrawingsApi.save(symbol, document)
+      void saveWithRetry(
+        `chart drawings ${symbol}`,
+        () => chartDrawingsApi.save(symbol, document),
+      )
         .then((saved) => {
           setSaveError("");
           setDocument((current) => ({ ...current, updated_at: saved.updated_at }));
         })
         .catch((error: unknown) => {
-          setSaveError(error instanceof Error ? error.message : "Could not save chart drawings.");
+          setSaveError(`Save failed: ${formatSaveErrorReason(error)}`);
         });
     }, 450);
     return () => window.clearTimeout(timer);

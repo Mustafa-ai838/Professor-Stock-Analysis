@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, Bell, CheckCircle2, Database, Download, Save, TrendingUp, Upload, UserRound } from "lucide-react";
 import { ErrorState, LoadingState, PageHeading, Panel } from "../components/ui";
 import { DEFAULT_OPEN_CHART_WITH, SETTINGS_VERSION, type OpenChartWithOption } from "../config/chartConfig";
-import { notifySaveError, notifySaved, notifySaving, writeCachedJson } from "../services/persistence";
+import { formatSaveErrorReason, notifySaveError, notifySaved, notifySaving, saveWithRetry, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import {
   deleteLocalRecord,
   getBackupHistory,
@@ -267,7 +267,7 @@ export function Settings() {
   })();
   const cachedRsi = (() => {
     try {
-      const raw = localStorage.getItem("psa_screener_rsi_settings");
+      const raw = localStorage.getItem(scopedCacheKey("psa_screener_rsi_settings"));
       return raw ? (JSON.parse(raw) as { dailyRsi?: string; weeklyRsi?: string; monthlyRsi?: string; updatedAt?: number }) : null;
     } catch {
       return null;
@@ -315,7 +315,7 @@ export function Settings() {
     let active = true;
     Promise.all([
       api.preferences(),
-      api.screenerSettings().catch(() => ({ settings: {} as Record<string, unknown>, local_only: false })),
+      api.screenerSettings(),
     ])
       .then(([prefs, scr]) => {
         if (!active) return;
@@ -342,7 +342,7 @@ export function Settings() {
         if (nextD) setDailyRsi(nextD);
         if (nextW) setWeeklyRsi(nextW);
         if (nextM) setMonthlyRsi(nextM);
-        writeCachedJson("psa_screener_rsi_settings", {
+        writeCachedJson(scopedCacheKey("psa_screener_rsi_settings"), {
           dailyRsi: nextD || "60",
           weeklyRsi: nextW || "60",
           monthlyRsi: nextM || "60",
@@ -364,42 +364,44 @@ export function Settings() {
     setSavingPrefs(true);
     setError("");
     setMessage("");
-    notifySaving("Saving...");
     try {
-      const res = await api.savePreferences({
-        currency,
-        email_alerts: emailAlerts,
-        app_settings: { settingsVersion: SETTINGS_VERSION, openChartWith },
-      });
-      writeCachedJson(prefsStorageKey(), {
-        settingsVersion: SETTINGS_VERSION,
-        currency,
-        email_alerts: emailAlerts,
-        openChartWith,
-        updatedAt: Date.now(),
-      });
-      notifySaved("Saved");
+      const res = await saveWithRetry(
+        "user preferences",
+        () => api.savePreferences({ currency, email_alerts: emailAlerts }),
+        {
+          onSaved: () => {
+            writeCachedJson(prefsStorageKey(), {
+              settingsVersion: SETTINGS_VERSION,
+              currency,
+              email_alerts: emailAlerts,
+              openChartWith,
+              updatedAt: Date.now(),
+            });
+          },
+        },
+      );
       setMessage(res.message || "Preferences saved permanently.");
     } catch (cause) {
-      notifySaveError("Save failed");
-      setError(cause instanceof Error ? cause.message : "Could not save preferences.");
+      setError(`Save failed: ${formatSaveErrorReason(cause)}`);
     } finally {
       setSavingPrefs(false);
     }
   }
 
   async function handleOpenChartWithChange(nextMode: OpenChartWithOption) {
+    const prevMode = openChartWith;
     setOpenChartWith(nextMode);
-    notifySaving("Saving...");
+    setError("");
     try {
-      await api.savePreferences({
-        app_settings: { settingsVersion: SETTINGS_VERSION, openChartWith: nextMode },
-      });
-      notifySaved("Saved");
+      await saveWithRetry("default chart mode", () =>
+        api.savePreferences({
+          app_settings: { settingsVersion: SETTINGS_VERSION, openChartWith: nextMode },
+        }),
+      );
       setMessage(`Default chart mode saved: ${nextMode === "kse100" ? "KSE-100 Index" : "Last viewed stock"}.`);
     } catch (cause) {
-      notifySaveError("Save failed");
-      setError(cause instanceof Error ? cause.message : "Could not update default chart mode.");
+      setOpenChartWith(prevMode);
+      setError(`Save failed: ${formatSaveErrorReason(cause)}`);
     }
   }
 
@@ -407,22 +409,26 @@ export function Settings() {
     setSavingRsi(true);
     setError("");
     setRsiMessage("");
-    notifySaving("Saving...");
+    const payload = {
+      dailyRsi,
+      weeklyRsi,
+      monthlyRsi,
+      settingsVersion: SETTINGS_VERSION,
+      updatedAt: Date.now(),
+    };
     try {
-      const payload = {
-        dailyRsi,
-        weeklyRsi,
-        monthlyRsi,
-        settingsVersion: SETTINGS_VERSION,
-        updatedAt: Date.now(),
-      };
-      localStorage.setItem("psa_screener_rsi_settings", JSON.stringify(payload));
-      const res = await api.saveScreenerSettings(payload);
-      notifySaved("Saved");
+      const res = await saveWithRetry(
+        "screener RSI strategy",
+        () => api.saveScreenerSettings(payload),
+        {
+          onSaved: () => {
+            writeCachedJson(scopedCacheKey("psa_screener_rsi_settings"), payload);
+          },
+        },
+      );
       setRsiMessage(res.message || "RSI Strategy settings saved permanently.");
     } catch (cause) {
-      notifySaveError("Save failed");
-      setError(cause instanceof Error ? cause.message : "Could not save RSI strategy.");
+      setError(`Save failed: ${formatSaveErrorReason(cause)}`);
     } finally {
       setSavingRsi(false);
     }

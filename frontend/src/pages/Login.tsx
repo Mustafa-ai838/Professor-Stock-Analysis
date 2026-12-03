@@ -18,7 +18,7 @@ export function Login() {
     let active = true;
     api.health().then((h) => {
       if (active && h.storage_persistent === false) {
-        setStorageWarning("Server accounts require a permanent PostgreSQL database (DATABASE_URL) in Vercel settings. Temporary /tmp storage is disabled for accounts.");
+        setStorageWarning("Account sign-in requires a permanent shared PostgreSQL database. Configure DATABASE_URL for this deployment; hosted SQLite storage is temporary.");
       }
     }).catch(() => {});
     return () => { active = false; };

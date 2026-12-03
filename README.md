@@ -10,7 +10,7 @@ A local Pakistan Stock Exchange (PSX) analysis dashboard built with React, TypeS
 - Interactive OHLC charts and calculated indicators when the provider supplies sufficient history.
 - Server-side price, volume, sector, dividend, and change filters with CSV export. Bulk RSI screening is disabled because PSX Lens does not provide daily/weekly/monthly RSI in its screener response.
 - User registration and login with PBKDF2 password hashes and signed bearer tokens. Watchlists, portfolio holdings, screener settings, and preferences are stored per account.
-- SQLAlchemy models and a configurable `DATABASE_URL` keep the persistence layer ready for PostgreSQL.
+- SQLAlchemy models persist account data through `DATABASE_URL`. Use local SQLite only for development and a shared PostgreSQL database for deployed accounts.
 - `MarketDataProvider` keeps provider-specific normalization behind the FastAPI backend. `PSXLensProviderAdapter` is the default; `DemoMarketDataProvider` is available only when explicitly selected with `DATA_PROVIDER=demo`.
 - Market pages poll the FastAPI backend every 30 seconds while visible; server-side per-process caching, stale fallback, and retry/rate-limit policy are configurable.
 
@@ -70,7 +70,9 @@ No free, authorized PSX real-time feed or 30-second update guarantee has been ve
 
 ## Accounts
 
-Register an account from the sign-in page to save a personal watchlist, portfolio, screener settings, and preferences. Guest watchlists and portfolios remain local to the application database.
+Register an account from the sign-in page to save a personal watchlist, portfolio, screener settings, and preferences. Account data is stored per user in the configured database. Use a managed PostgreSQL `DATABASE_URL` for deployments; hosted SQLite is treated as temporary and account registration/sign-in are disabled until PostgreSQL is configured. Local SQLite remains available for development. Keep the same database URL and `SECRET_KEY` across app updates so user records and sessions remain available.
+
+Before switching a populated deployment from SQLite to PostgreSQL, export each account from Settings and import it after connecting PostgreSQL. Changing `DATABASE_URL` does not automatically copy rows from the old database.
 
 ## API outline
 

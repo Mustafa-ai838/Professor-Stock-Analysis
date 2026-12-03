@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { SETTINGS_VERSION } from "../config/chartConfig";
+import { ApiError } from "./api";
 
 export interface SaveBadgeState {
   status: "idle" | "saving" | "saved" | "error";
@@ -33,6 +34,67 @@ export function notifySaved(label = "Saved"): void {
   clearTimer = window.setTimeout(() => {
     emitBadge({ status: "idle", label: "", updatedAt: Date.now() });
   }, 2600);
+}
+
+export function formatSaveErrorReason(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 0) return "Network unavailable";
+    return error.message || `Server error (${error.status})`;
+  }
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  return "Unknown error";
+}
+
+function isRetryableSaveError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  return true;
+}
+
+export async function saveWithRetry<T>(
+  context: string,
+  operation: () => Promise<T>,
+  options?: {
+    onSaved?: (result: T) => void;
+    retries?: number;
+    delayMs?: number;
+    silentBadge?: boolean;
+  },
+): Promise<T> {
+  const retries = options?.retries ?? 1;
+  const delayMs = options?.delayMs ?? 350;
+  if (!options?.silentBadge) {
+    notifySaving("Saving...");
+  }
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const result = await operation();
+      options?.onSaved?.(result);
+      if (!options?.silentBadge) {
+        notifySaved("Saved");
+      }
+      return result;
+    } catch (error) {
+      lastError = error;
+      const reason = formatSaveErrorReason(error);
+      if (attempt < retries && isRetryableSaveError(error)) {
+        console.warn(`[Save retry ${attempt + 1}/${retries}] ${context}: ${reason}`, error);
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+        continue;
+      }
+      console.error(`[Save failed] ${context}: ${reason}`, error);
+      if (!options?.silentBadge) {
+        const concise = reason.length > 52 ? `${reason.slice(0, 49)}...` : reason;
+        notifySaveError(`Save failed: ${concise}`);
+      }
+      throw error;
+    }
+  }
+  throw lastError;
 }
 
 export function notifySaveError(label = "Save failed"): void {
