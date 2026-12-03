@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from "react-router-dom";
 import { Bell, BellRing, ChevronDown, Focus, FolderPlus, Info, Layers3, NotebookPen, Plus, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { ApiError, api } from "../services/api";
+import { useAuth } from "../services/auth";
 import {
   DEFAULT_CHART_NAME,
   DEFAULT_CHART_SYMBOL,
@@ -285,7 +286,8 @@ export function Market() {
   const [showGroupCreate, setShowGroupCreate] = useState(false);
   const watchlistLoadSeqRef = useRef(0);
   const pendingAddSymbolsRef = useRef<Set<string>>(new Set());
-  const authToken = localStorage.getItem("psa_token") ?? "";
+  const { token } = useAuth();
+  const authToken = token ?? "";
 
   const [loadingWatchlist, setLoadingWatchlist] = useState(true);
   const [selectedSector, setSelectedSector] = useState<string>(initialAppPrefs.lastSector || "Any Sector");

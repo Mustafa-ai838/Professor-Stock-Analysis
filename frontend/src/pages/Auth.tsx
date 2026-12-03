@@ -2,10 +2,12 @@ import { useState, type FormEvent } from "react";
 import { BarChart3, LogIn, UserPlus } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../services/api";
+import { safeNextPath, useAuth } from "../services/auth";
 
 export function Auth() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { signIn } = useAuth();
   const [registerMode, setRegisterMode] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -17,9 +19,8 @@ export function Auth() {
     setError(""); setLoading(true);
     try {
       const result = registerMode ? await api.register({ email, password }) : await api.login({ email, password });
-      localStorage.setItem("psa_token", result.access_token);
-      localStorage.setItem("psa_email", result.user.email);
-      navigate(searchParams.get("next") || "/portfolio", { replace: true });
+      signIn(result.access_token, result.user.email);
+      navigate(safeNextPath(searchParams.get("next"), "/"), { replace: true });
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "Unable to authenticate. Try again.");
     } finally { setLoading(false); }

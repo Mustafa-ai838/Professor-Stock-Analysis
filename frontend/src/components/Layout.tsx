@@ -22,6 +22,7 @@ import {
   formatNumber,
 } from "./ui";
 import { api } from "../services/api";
+import { useAuth } from "../services/auth";
 import { formatTimeHHMM, refreshMarketSchedule, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { useSaveBadge } from "../services/persistence";
 import type { MarketOverview, Stock } from "../types";
@@ -46,7 +47,7 @@ export function Layout() {
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Stock[]>([]);
-  const [account, setAccount] = useState(localStorage.getItem("psa_email"));
+  const { email: account, signOut: clearAuthSession } = useAuth();
   const [searchOpen, setSearchOpen] = useState(false);
 
   // Global TradingView-style top chart search bar (separate from Watchlist search)
@@ -268,9 +269,7 @@ export function Layout() {
   }
 
   function signOut() {
-    localStorage.removeItem("psa_token");
-    localStorage.removeItem("psa_email");
-    setAccount(null);
+    clearAuthSession();
     navigate("/");
   }
 

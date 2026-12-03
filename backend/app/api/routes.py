@@ -358,8 +358,17 @@ def chart_config(response: Response):
     }
 
 
+def _require_persistent_account_db() -> None:
+    if is_ephemeral_storage():
+        raise HTTPException(
+            status_code=503,
+            detail="User accounts require a permanent database (set DATABASE_URL in Vercel Environment Variables; temporary /tmp storage is disabled for accounts).",
+        )
+
+
 @router.post("/auth/register", status_code=201)
 def register(payload: AuthInput, db: Session = Depends(get_db)):
+    _require_persistent_account_db()
     if db.scalar(select(User).where(User.email == payload.email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
     user = User(email=payload.email, password_hash=hash_password(payload.password))
@@ -368,15 +377,19 @@ def register(payload: AuthInput, db: Session = Depends(get_db)):
     get_or_create_preference(db, user.id)
     get_or_create_screener_setting(db, user.id)
     db.commit()
+    db.refresh(user)
     return {
         "access_token": create_access_token(user.id),
         "token_type": "bearer",
         "user": {"id": user.id, "email": user.email},
+        "storage_backend": storage_backend_label(),
+        "storage_persistent": not is_ephemeral_storage(),
     }
 
 
 @router.post("/auth/login")
 def login(payload: AuthInput, db: Session = Depends(get_db)):
+    _require_persistent_account_db()
     user = db.scalar(select(User).where(User.email == payload.email))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
@@ -384,6 +397,8 @@ def login(payload: AuthInput, db: Session = Depends(get_db)):
         "access_token": create_access_token(user.id),
         "token_type": "bearer",
         "user": {"id": user.id, "email": user.email},
+        "storage_backend": storage_backend_label(),
+        "storage_persistent": not is_ephemeral_storage(),
     }
 
 
@@ -393,7 +408,14 @@ def current_user(
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, credentials)
-    return {"id": user.id, "email": user.email, "is_demo": user.id == DEMO_USER_ID}
+    return {
+        "id": user.id,
+        "email": user.email,
+        "is_demo": user.id == DEMO_USER_ID,
+        "authenticated": user.id != DEMO_USER_ID,
+        "storage_backend": storage_backend_label(),
+        "storage_persistent": not is_ephemeral_storage(),
+    }
 
 
 def _fallback_stock_detail_from_snapshots(db: Session, normalized_symbol: str) -> dict | None:

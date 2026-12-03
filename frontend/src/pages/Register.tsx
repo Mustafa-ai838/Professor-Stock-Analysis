@@ -1,15 +1,28 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { BarChart3, UserPlus } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../services/api";
+import { safeNextPath, useAuth } from "../services/auth";
 
 export function Register() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { signIn } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [storageWarning, setStorageWarning] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api.health().then((h) => {
+      if (active && h.storage_persistent === false) {
+        setStorageWarning("Server accounts require a permanent PostgreSQL database (DATABASE_URL) in Vercel settings. Temporary /tmp storage is disabled for accounts.");
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -17,9 +30,8 @@ export function Register() {
     setLoading(true);
     try {
       const result = await api.register({ email, password });
-      localStorage.setItem("psa_token", result.access_token);
-      localStorage.setItem("psa_email", result.user.email);
-      navigate(searchParams.get("next") || "/", { replace: true });
+      signIn(result.access_token, result.user.email);
+      navigate(safeNextPath(searchParams.get("next"), "/"), { replace: true });
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "Unable to register. Please try a different email or password.");
     } finally {
@@ -60,6 +72,7 @@ export function Register() {
               placeholder="Minimum 8 characters"
             />
           </label>
+          {storageWarning && <div className="notice-banner stale" style={{ marginBottom: 10 }}><span className="notice-dot" /><span>{storageWarning}</span></div>}
           {error && <div className="inline-error">{error}</div>}
           <button className="button auth-submit" disabled={loading} type="submit">
             <UserPlus size={16} />

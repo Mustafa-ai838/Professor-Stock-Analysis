@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { LoadingState } from "./components/ui";
 import { Dashboard } from "./pages/Dashboard";
+import { AuthProvider, safeNextPath, useAuth } from "./services/auth";
 
 const Market = lazy(() => import("./pages/Market").then((m) => ({ default: m.Market })));
 const Screener = lazy(() => import("./pages/Screener").then((m) => ({ default: m.Screener })));
@@ -18,12 +19,29 @@ const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login
 const Register = lazy(() => import("./pages/Register").then((m) => ({ default: m.Register })));
 
 function Protected({ children }: { children: ReactNode }) {
+  const { status } = useAuth();
   const location = useLocation();
-  if (!localStorage.getItem("psa_token")) {
-    const next = encodeURIComponent(location.pathname);
+  if (status === "loading") {
+    return <LoadingState label="Checking your session…" />;
+  }
+  if (status !== "authenticated") {
+    const next = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
-  return children;
+  return <>{children}</>;
+}
+
+function RedirectIfAuthenticated({ children }: { children: ReactNode }) {
+  const { status } = useAuth();
+  const location = useLocation();
+  if (status === "loading") {
+    return <LoadingState label="Checking your session…" />;
+  }
+  if (status === "authenticated") {
+    const nextParam = new URLSearchParams(location.search).get("next");
+    return <Navigate to={safeNextPath(nextParam, "/")} replace />;
+  }
+  return <>{children}</>;
 }
 
 function NotFound() {
@@ -38,26 +56,28 @@ function NotFound() {
 
 export default function App() {
   return (
-    <Suspense fallback={<LoadingState label="Loading page…" />}>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route index element={<Dashboard />} />
-          <Route path="chart" element={<Market />} />
-          <Route path="market" element={<Market />} />
-          <Route path="screener" element={<Screener />} />
-          <Route path="watchlist" element={<Watchlist />} />
-          <Route path="stocks/:symbol" element={<StockDetail />} />
-          <Route path="sectors" element={<SectorAnalysis />} />
-          <Route path="sector-returns" element={<SectorReturns />} />
-          <Route path="stock-analysis" element={<StockAnalysis />} />
-          <Route path="news" element={<News />} />
-          <Route path="portfolio" element={<Protected><Portfolio /></Protected>} />
-          <Route path="settings" element={<Protected><Settings /></Protected>} />
-          <Route path="login" element={<Login />} />
-          <Route path="register" element={<Register />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-      </Routes>
-    </Suspense>
+    <AuthProvider>
+      <Suspense fallback={<LoadingState label="Loading page…" />}>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="chart" element={<Market />} />
+            <Route path="market" element={<Market />} />
+            <Route path="screener" element={<Screener />} />
+            <Route path="watchlist" element={<Watchlist />} />
+            <Route path="stocks/:symbol" element={<StockDetail />} />
+            <Route path="sectors" element={<SectorAnalysis />} />
+            <Route path="sector-returns" element={<SectorReturns />} />
+            <Route path="stock-analysis" element={<StockAnalysis />} />
+            <Route path="news" element={<News />} />
+            <Route path="portfolio" element={<Protected><Portfolio /></Protected>} />
+            <Route path="settings" element={<Protected><Settings /></Protected>} />
+            <Route path="login" element={<RedirectIfAuthenticated><Login /></RedirectIfAuthenticated>} />
+            <Route path="register" element={<RedirectIfAuthenticated><Register /></RedirectIfAuthenticated>} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </Suspense>
+    </AuthProvider>
   );
 }

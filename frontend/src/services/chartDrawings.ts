@@ -32,7 +32,7 @@ export interface ChartDrawingDocument {
   local_only?: boolean;
 }
 
-import { resolveApiBaseUrl } from "./api";
+import { handleUnauthorizedToken, resolveApiBaseUrl } from "./api";
 import { readLocalRecord, writeLocalRecord } from "./localPersistence";
 
 const API_URL = resolveApiBaseUrl();
@@ -56,6 +56,9 @@ async function request<T>(symbol: string, method: "GET" | "PUT", body?: ChartDra
     responseStatus = response.status;
     if (!response.ok) {
       const data = await response.json().catch(() => ({})) as { detail?: string };
+      if (response.status === 401 && token) {
+        handleUnauthorizedToken();
+      }
       const error = new Error(data.detail ?? `Could not ${method === "GET" ? "load" : "save"} chart drawings (${response.status}).`);
       if (method === "GET" && response.status >= 500) {
         const cached = await readLocalRecord<ChartDrawingDocument>(cacheKey);

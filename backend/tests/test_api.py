@@ -177,6 +177,32 @@ class ProfessorStockApiTests(unittest.TestCase):
             [],
         )
 
+    def test_persistent_auth_session_me_long_expiry_and_ephemeral_guard(self):
+        from unittest.mock import patch
+        from app.services.security import ACCESS_TOKEN_MINUTES
+
+        self.assertGreaterEqual(ACCESS_TOKEN_MINUTES, 43200)
+        email = f"session-{uuid.uuid4().hex}@example.test"
+        reg = self.client.post("/api/auth/register", json={"email": email, "password": "temporary-test-password"})
+        self.assertEqual(reg.status_code, 201)
+        token = reg.json()["access_token"]
+        self.assertTrue(reg.json()["storage_persistent"])
+
+        me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["email"], email)
+        self.assertTrue(me.json()["authenticated"])
+        self.assertFalse(me.json()["is_demo"])
+
+        bad_me = self.client.get("/api/auth/me", headers={"Authorization": "Bearer invalid.jwt.token"})
+        self.assertEqual(bad_me.status_code, 401)
+
+        with patch("app.api.routes.is_ephemeral_storage", return_value=True):
+            eph_reg = self.client.post("/api/auth/register", json={"email": f"eph-{uuid.uuid4().hex}@example.test", "password": "temporary-test-password"})
+            self.assertEqual(eph_reg.status_code, 503)
+            eph_login = self.client.post("/api/auth/login", json={"email": email, "password": "temporary-test-password"})
+            self.assertEqual(eph_login.status_code, 503)
+
     def test_gics_sector_filter_maps_materials_and_consumer_discretionary(self):
         materials = self.client.get("/api/screener", params={"sector": "Materials"})
         self.assertEqual(materials.status_code, 200)

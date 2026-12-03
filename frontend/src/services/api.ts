@@ -34,7 +34,42 @@ const MAX_CACHE_ENTRIES = 200;
 const SESSION_CACHE_PREFIX = "psa_api_cache_v1:";
 const prefetchedKeys = new Set<string>();
 let mutationEpoch = 0;
-let authRedirectStarted = false;
+const unauthorizedHandlers = new Set<() => void>();
+
+export function registerUnauthorizedHandler(handler: () => void): () => void {
+  unauthorizedHandlers.add(handler);
+  return () => {
+    unauthorizedHandlers.delete(handler);
+  };
+}
+
+export function handleUnauthorizedToken(): void {
+  try {
+    localStorage.removeItem("psa_token");
+    localStorage.removeItem("psa_email");
+  } catch {
+    // ignore storage errors
+  }
+  for (const fn of unauthorizedHandlers) {
+    fn();
+  }
+}
+
+export function clearApiSessionCaches(): void {
+  mutationEpoch += 1;
+  inFlightGets.clear();
+  responseCache.clear();
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(SESSION_CACHE_PREFIX)) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readSwrCache<T>(path: string): T | null {
   if (responseCache.has(path)) {
@@ -474,16 +509,8 @@ async function performRequest<T>(path: string, options: RequestInit = {}): Promi
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { detail?: string };
-    if (
-      response.status === 401 &&
-      token &&
-      !path.startsWith("/auth/") &&
-      window.location.pathname !== "/login" &&
-      window.location.pathname !== "/register" &&
-      !authRedirectStarted
-    ) {
-      authRedirectStarted = true;
-      window.location.replace("/login");
+    if (response.status === 401 && token && !path.startsWith("/auth/")) {
+      handleUnauthorizedToken();
     }
     throw new ApiError(body.detail ?? `Request failed (${response.status}).`, response.status);
   }
@@ -700,6 +727,15 @@ export const api = {
   screenerSettings: () => request<{ settings: Record<string, unknown>; settings_version?: number; updated_at?: string | null; local_only?: boolean }>("/screener/settings"),
   saveScreenerSettings: (payload: Record<string, unknown>) =>
     request<{ message: string; settings?: Record<string, unknown> }>("/screener/settings", { method: "PUT", body: JSON.stringify(payload) }),
+  me: () =>
+    request<{
+      id: number;
+      email: string;
+      is_demo: boolean;
+      authenticated?: boolean;
+      storage_backend?: string;
+      storage_persistent?: boolean;
+    }>("/auth/me"),
   login: (payload: { email: string; password: string }) =>
     request<{ access_token: string; user: { id: number; email: string } }>("/auth/login", {
       method: "POST",

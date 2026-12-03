@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, CloudUpload, Download, FolderPlus, Pencil, Plus, Search, Star, Trash2 } from "lucide-react";
 import { ApiError, api } from "../services/api";
+import { useAuth } from "../services/auth";
 import { notifySaveError, notifySaved, notifySaving } from "../services/persistence";
 import type { BatchQuoteItem, PriceAlertItem, Stock, WatchlistGroup } from "../types";
 import { DataFreshness, ErrorState, LoadingState, PageHeading, Panel, StockTable, formatNumber } from "../components/ui";
@@ -35,7 +36,8 @@ export function Watchlist() {
   const stocksRef = useRef<WatchlistRow[]>([]);
   stocksRef.current = stocks;
   const loadSeqRef = useRef(0);
-  const authToken = localStorage.getItem("psa_token") ?? "";
+  const { token } = useAuth();
+  const authToken = token ?? "";
 
   const [query, setQuery] = useState("");
   const [sector, setSector] = useState("All Sectors");
