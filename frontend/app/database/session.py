@@ -40,13 +40,17 @@ def _resolve_database_url() -> tuple[str, dict]:
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
     url = raw_url.strip()
-    for prefix in ("DATABASE_URL=", "POSTGRES_URL=", "NEON_DATABASE_URL=", "SUPABASE_DB_URL="):
-        if url.startswith(prefix):
-            url = url[len(prefix):].strip()
-    if url.lower().startswith("psql "):
-        url = url[5:].strip()
-    while len(url) >= 2 and url[0] == url[-1] and url[0] in {"'", '"', "`"}:
-        url = url[1:-1].strip()
+    pg_match = re.search(r"(?:postgresql|postgres)(?:\+[a-zA-Z0-9_]+)?://[^\s'\"`<>\\]+", url, flags=re.IGNORECASE)
+    if pg_match:
+        url = pg_match.group(0)
+    else:
+        for prefix in ("DATABASE_URL", "POSTGRES_URL", "NEON_DATABASE_URL", "SUPABASE_DB_URL"):
+            if re.match(rf"^{prefix}\s*=", url, flags=re.IGNORECASE):
+                url = url.split("=", 1)[1].strip()
+        if url.lower().startswith("psql "):
+            url = url[5:].strip()
+        url = url.strip().strip("'\"`")
+
     if url == "sqlite:///./professor_stocks.db" and not os.getenv("VERCEL"):
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
         local_db = (target_dir / "professor_stocks.db").as_posix()
@@ -55,12 +59,19 @@ def _resolve_database_url() -> tuple[str, dict]:
     if url.startswith("sqlite"):
         return url, {"check_same_thread": False}
 
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql://", 1)
+    if url.startswith("postgres://") or url.lower().startswith("postgres://"):
+        url = "postgresql://" + url.split("://", 1)[1]
 
     parsed = urlparse(url)
-    scheme = parsed.scheme
+    scheme = parsed.scheme.lower()
     connect_args: dict = {}
+
+    if not scheme or (not scheme.startswith("postgresql") and not scheme.startswith("sqlite")):
+        has_at = "@" in url
+        raise ValueError(
+            f"Unsupported DATABASE_URL format (scheme={scheme or 'none'}, len={len(url)}, has_at={has_at}). "
+            "Expected postgresql://... connection string from Neon/Supabase."
+        )
 
     if scheme == "postgresql":
         has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
@@ -132,16 +143,22 @@ def is_db_initialized() -> bool:
 
 
 def is_ephemeral_storage() -> bool:
+    if _ENGINE_INIT_ERROR is not None:
+        return True
     hosted_environment = any(
         os.getenv(name)
         for name in ("VERCEL", "RENDER", "RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID")
     )
+    if hosted_environment and not DATABASE_URL.startswith("postgresql"):
+        return True
     return DATABASE_URL.startswith("sqlite:////tmp/") or (
         DATABASE_URL.startswith("sqlite") and hosted_environment
     )
 
 
 def storage_backend_label() -> str:
+    if _ENGINE_INIT_ERROR is not None:
+        return "database_config_error"
     if DATABASE_URL.startswith("postgresql"):
         return "postgresql"
     if is_ephemeral_storage():

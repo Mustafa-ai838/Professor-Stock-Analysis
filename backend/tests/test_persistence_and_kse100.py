@@ -270,6 +270,20 @@ class PersistenceAndKse100Tests(unittest.TestCase):
             self.assertIn("ssl_context", c_args)
             self.assertEqual(c_args.get("timeout"), 15)
 
+        # Also verify _resolve_database_url extracts wrapped/quoted/multiline Neon snippets safely
+        from app.database.session import _resolve_database_url
+
+        wrapped = 'DATABASE_URL="psql \'postgresql://neondb_owner:secretpass@ep-demo.aws.neon.tech/neondb?sslmode=require&channel_binding=require\'"'
+        with patch.dict(os.environ, {"DATABASE_URL": wrapped}):
+            resolved_url, resolved_args = _resolve_database_url()
+            self.assertTrue(resolved_url.startswith("postgresql+"))
+            self.assertNotIn("channel_binding", resolved_url)
+
+        with patch.dict(os.environ, {"DATABASE_URL": "https://console.neon.tech/app/projects/123"}):
+            with self.assertRaises(ValueError) as ctx:
+                _resolve_database_url()
+            self.assertIn("scheme=https", str(ctx.exception))
+
         # Idempotent migration from active SQLite DB into a fresh target DB (run twice -> 0 duplicates on run 2)
         from app.database.session import DATABASE_URL as ACTIVE_DB_URL
 
