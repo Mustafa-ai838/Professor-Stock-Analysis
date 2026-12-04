@@ -371,14 +371,17 @@ class PSXLensProviderAdapter:
                 result[field] = val
         return result
 
-    def _is_effective_market_open(self, upstream_is_open: bool) -> bool:
-        has_custom_hours = (
-            self._config.market_open_time,
-            self._config.market_close_time,
-            self._config.market_trading_days,
-        ) != ("09:30", "15:30", (0, 1, 2, 3, 4))
-        if has_custom_hours:
+    def _is_effective_market_open(self, status_obj: dict | bool) -> bool:
+        if isinstance(status_obj, dict):
+            if status_obj.get("holiday_name") or status_obj.get("is_trading_day") is False:
+                return False
+            upstream_is_open = bool(status_obj.get("is_open"))
+        else:
+            upstream_is_open = bool(status_obj)
+        if self._config.has_custom_trading_hours():
             return self._config.is_market_open_now()
+        if self._config.is_market_open_now():
+            return True
         return bool(upstream_is_open)
 
     def health_status(self) -> dict:
@@ -386,7 +389,7 @@ class PSXLensProviderAdapter:
             freshness = self.get_freshness()
             status, status_cache = self._market_status()
             cache_status = "STALE" if "STALE" in {freshness["cache_status"], status_cache.cache_status} else freshness["cache_status"]
-            is_open = self._is_effective_market_open(bool(status["is_open"]))
+            is_open = self._is_effective_market_open(status)
             last_updated = freshness["last_updated"]
             checked_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
             # Overlay: use real PSX source timestamp when available
@@ -791,6 +794,7 @@ class PSXLensProviderAdapter:
             reverse=True,
         )
         market_status = bundle["market_status"]
+        overview_open = self._is_effective_market_open(market_status)
         indices_list = [
             {
                 "index_id": item.get("index_id"),
@@ -827,7 +831,7 @@ class PSXLensProviderAdapter:
             "last_updated": bundle["last_updated"],
             "freshness_status": bundle["freshness_status"],
             "cache_status": bundle["cache_status"],
-            "market_status": "MARKET OPEN" if market_status["is_open"] else "MARKET CLOSED",
+            "market_status": "MARKET OPEN" if overview_open else "MARKET CLOSED",
             "market_state": market_status.get("state"),
             "session_date": summary.get("session_date"),
         }

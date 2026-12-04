@@ -309,13 +309,20 @@ def compute_max_closed_session_date(
             prev_day -= timedelta(days=1)
         return prev_day.strftime("%Y-%m-%d"), True, "market_open_excluding_unfinished_today"
 
-    # Market closed on a trading day: check if before open (< 09:30 PKT) or after close (> 15:30 PKT)
+    # Market closed on a trading day: treat day as finalized only after closing time (15:30 Mon-Thu, 16:30 Fri)
     open_hh, open_mm = (int(x) for x in market_data_config.market_open_time.split(":"))
-    if (current.hour, current.minute) < (open_hh, open_mm):
+    close_hh, close_mm = (int(x) for x in market_data_config.closing_time_for_weekday(today_date.weekday()).split(":"))
+    cur_hm = (current.hour, current.minute)
+    if cur_hm < (open_hh, open_mm):
         prev_day = today_date - timedelta(days=1)
         while prev_day.weekday() >= 5:
             prev_day -= timedelta(days=1)
         return prev_day.strftime("%Y-%m-%d"), False, "before_market_open"
+    if cur_hm <= (close_hh, close_mm):
+        prev_day = today_date - timedelta(days=1)
+        while prev_day.weekday() >= 5:
+            prev_day -= timedelta(days=1)
+        return prev_day.strftime("%Y-%m-%d"), False, "midday_break"
 
     return today_str, False, "after_market_close"
 

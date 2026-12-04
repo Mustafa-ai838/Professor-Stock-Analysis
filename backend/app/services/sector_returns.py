@@ -568,7 +568,8 @@ def compute_sector_returns(
     if live_timestamp_iso and is_live:
         resolved_as_of_ts = live_timestamp_iso
     elif last_real_date:
-        resolved_as_of_ts = f"{last_real_date}T15:30:00+05:00"
+        close_hhmm = market_data_config.closing_time_for_weekday(_parse_date(last_real_date).weekday())
+        resolved_as_of_ts = f"{last_real_date}T{close_hhmm}:00+05:00"
     else:
         resolved_as_of_ts = datetime.now(_PKT).replace(microsecond=0).isoformat()
 

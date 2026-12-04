@@ -10,6 +10,9 @@ const DEFAULT_HOURS: MarketHoursConfig = {
   timezone: "Asia/Karachi",
   open: "09:30",
   close: "15:30",
+  friday_close: "16:30",
+  friday_break_start: "12:00",
+  friday_break_end: "14:30",
   trading_days: [0, 1, 2, 3, 4],
 };
 
@@ -80,14 +83,25 @@ export function computeMarketOpenFromHours(hours: MarketHoursConfig = DEFAULT_HO
     const hour = Number(parts.find((p) => p.type === "hour")?.value ?? "0") % 24;
     const minute = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
     const mins = hour * 60 + minute;
-    return mins >= toMinutes(hours.open) && mins <= toMinutes(hours.close);
+    const closeHhmm = weekday === 4 ? (hours.friday_close || "16:30") : hours.close;
+    if (mins < toMinutes(hours.open) || mins > toMinutes(closeHhmm)) {
+      return false;
+    }
+    if (weekday === 4) {
+      const breakStart = toMinutes(hours.friday_break_start || "12:00");
+      const breakEnd = toMinutes(hours.friday_break_end || "14:30");
+      if (breakEnd > breakStart && mins > breakStart && mins < breakEnd) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
 function marketHoursKey(hours: MarketHoursConfig): string {
-  return `${hours.timezone}|${hours.open}|${hours.close}|${(hours.trading_days || []).join(",")}`;
+  return `${hours.timezone}|${hours.open}|${hours.close}|${hours.friday_close || "16:30"}|${hours.friday_break_start || "12:00"}|${hours.friday_break_end || "14:30"}|${(hours.trading_days || []).join(",")}`;
 }
 
 function scheduleEquals(a: MarketScheduleState, b: MarketScheduleState): boolean {

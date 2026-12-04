@@ -61,6 +61,16 @@ class BugfixRegressionTests(unittest.TestCase):
         self.assertFalse(cfg.is_market_open_now(datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc)))
         # Saturday 11:00 PKT -> 06:00 UTC (Closed, weekend)
         self.assertFalse(cfg.is_market_open_now(datetime(2026, 11, 28, 6, 0, tzinfo=timezone.utc)))
+        # Friday morning 11:00 PKT -> 06:00 UTC (Open, Session 1)
+        self.assertTrue(cfg.is_market_open_now(datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)))
+        # Friday Jummah break 13:00 PKT -> 08:00 UTC (Closed during break)
+        self.assertFalse(cfg.is_market_open_now(datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc)))
+        # Friday afternoon 16:02 PKT -> 11:02 UTC (Open until 16:30 PKT!)
+        self.assertTrue(cfg.is_market_open_now(datetime(2026, 12, 4, 11, 2, tzinfo=timezone.utc)))
+        # Friday exact close 16:30 PKT -> 11:30 UTC (Open)
+        self.assertTrue(cfg.is_market_open_now(datetime(2026, 12, 4, 11, 30, tzinfo=timezone.utc)))
+        # Friday post-close 16:31 PKT -> 11:31 UTC (Closed)
+        self.assertFalse(cfg.is_market_open_now(datetime(2026, 12, 4, 11, 31, tzinfo=timezone.utc)))
 
     def test_health_and_batched_quotes_endpoint(self):
         health = self.client.get("/api/health").json()
@@ -68,6 +78,7 @@ class BugfixRegressionTests(unittest.TestCase):
         self.assertEqual(health["market_hours"]["timezone"], "Asia/Karachi")
         self.assertEqual(health["market_hours"]["open"], "09:30")
         self.assertEqual(health["market_hours"]["close"], "15:30")
+        self.assertEqual(health["market_hours"]["friday_close"], "16:30")
         self.assertIn("market_is_open", health)
 
         resp = self.client.get("/api/quotes", params={"symbols": "HBL,MCB,UBL,MTL"})

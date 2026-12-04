@@ -128,6 +128,9 @@ export interface MarketHoursConfig {
   timezone: string;
   open: string;
   close: string;
+  friday_close?: string;
+  friday_break_start?: string;
+  friday_break_end?: string;
   trading_days: number[];
 }
 

@@ -219,13 +219,18 @@ class SectorReturnsLiveAndHistoryTests(unittest.TestCase):
         self.assertFalse(is_open)
         self.assertEqual(note, "weekend")
 
-        # Trading day while market is open excludes today's incomplete session
-        fri_open = datetime(2026, 12, 4, 14, 0, tzinfo=PKT)
+        # Trading day while market is open excludes today's incomplete session (including Friday afternoon 16:02 PKT)
+        fri_open = datetime(2026, 12, 4, 14, 45, tzinfo=PKT)
         max_dt_open, open_flag, note_open = compute_max_closed_session_date(None, now_pkt=fri_open)
         self.assertEqual(max_dt_open, "2026-12-03")
         self.assertTrue(open_flag)
 
-        # Trading day after close includes today
+        fri_afternoon_open = datetime(2026, 12, 4, 16, 2, tzinfo=PKT)
+        max_dt_fri_pm, open_flag_pm, _ = compute_max_closed_session_date(None, now_pkt=fri_afternoon_open)
+        self.assertEqual(max_dt_fri_pm, "2026-12-03")
+        self.assertTrue(open_flag_pm)
+
+        # Trading day after close includes today (Friday after 16:30 PKT)
         fri_closed = datetime(2026, 12, 4, 17, 0, tzinfo=PKT)
         max_dt_closed, closed_flag, note_closed = compute_max_closed_session_date(None, now_pkt=fri_closed)
         self.assertEqual(max_dt_closed, "2026-12-04")

@@ -99,6 +99,12 @@ export function Layout() {
   const apiOnline = schedule.apiOnline;
   const dataStatus = schedule.dataStatus;
   const marketStatus = schedule.marketStatus;
+  const marketHoursLabel = `${schedule.marketHours.open}–${schedule.marketHours.close} Mon–Thu, ${schedule.marketHours.open}–${schedule.marketHours.friday_close || "16:30"} Fri PKT`;
+  const statusPillTitle = `PSX Market Feed · ${
+    schedule.marketIsOpen
+      ? `Refreshing every ${schedule.pollIntervalSeconds}s`
+      : `Stopped (Market closed; ${marketHoursLabel})`
+  }`;
   const statusPillOnline = Boolean(apiOnline) && !headerRefreshFailedAt && !schedule.dataSourceUnavailable;
   const statusPillLabel = headerRefreshFailedAt
     ? `Could not refresh · ${headerRefreshFailedAt}`
@@ -324,7 +330,7 @@ export function Layout() {
             {renderSaveBadge(true)}
             <div
               className={`tv-status-pill ${statusPillOnline ? "online" : "offline"}`}
-              title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}
+              title={statusPillTitle}
             >
               <span />
               {statusPillLabel}
@@ -395,7 +401,7 @@ export function Layout() {
           {renderSaveBadge(false)}
           <div
             className={`api-status ${statusPillOnline ? "online" : apiOnline === false || headerRefreshFailedAt ? "offline" : ""}`}
-            title={`PSX Market Feed · ${schedule.marketIsOpen ? `Refreshing every ${schedule.pollIntervalSeconds}s` : `Stopped (Market closed; ${schedule.marketHours.open}–${schedule.marketHours.close} PKT)`}`}
+            title={statusPillTitle}
           >
             <span />
             {statusPillLabel}
