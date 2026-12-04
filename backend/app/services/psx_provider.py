@@ -726,6 +726,12 @@ class PSXLensProviderAdapter:
                         item["value"] = li["value"]
                         item["change"] = li["change"]
                         item["change_pct"] = li["change_pct"]
+                        item["ts"] = (
+                            live.get("session_date")
+                            or live.get("source_timestamp")
+                            or live.get("fetched_at")
+                            or item.get("ts")
+                        )
                     new_idx.append(item)
                 board = dict(board)
                 board["indices"] = new_idx

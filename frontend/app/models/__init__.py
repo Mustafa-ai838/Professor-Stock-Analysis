@@ -1,4 +1,4 @@
-from .stock import DividendRecord, HistoricalPrice, IntradayTick, Sector, Stock
+from .stock import DividendRecord, HistoricalPrice, IntradayTick, Sector, SectorDailyClose, Stock
 from .user import User
 from .user_data import (
     MarketSnapshot,
@@ -16,6 +16,7 @@ from .user_data import (
 __all__ = [
     "HistoricalPrice",
     "IntradayTick",
+    "SectorDailyClose",
     "DividendRecord",
     "MarketSnapshot",
     "PortfolioHolding",

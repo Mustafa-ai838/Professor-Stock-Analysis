@@ -147,6 +147,10 @@ export interface HealthStatus {
   last_price_update?: string | null;
   last_daily_update?: string | null;
   last_daily_as_of?: string | null;
+  last_success_time?: string | null;
+  history_last_date?: string | null;
+  last_daily_status?: string | null;
+  last_daily_error?: string | null;
   last_db_keepalive?: string | null;
   frontend_poll_interval_seconds: number;
   storage_backend?: string;
@@ -306,6 +310,10 @@ export interface SectorSplitEvent {
 
 export interface SectorReturnsResponse {
   as_of: string;
+  as_of_timestamp?: string | null;
+  history_last_date?: string | null;
+  is_live?: boolean;
+  market_is_open?: boolean;
   calculated_at?: string | null;
   method_summary?: string;
   first_date: string | null;

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Crown } from "lucide-react";
-import { PageHeading, Panel } from "../components/ui";
+import { formatMarketTimestamp, PageHeading, Panel } from "../components/ui";
+import { usePolling } from "../hooks/usePolling";
 import { readCachedJson, saveWithRetry, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import { api } from "../services/api";
 import type {
@@ -315,6 +316,7 @@ export function SectorReturns() {
     return cached.topN === "3" || cached.topN === "5" || cached.topN === "all" ? cached.topN : "all";
   });
   const userToggledRef = useRef(false);
+  const hasLoadedRef = useRef(false);
 
   const handleSetKingsOnly = (nextValue: boolean) => {
     userToggledRef.current = true;
@@ -396,27 +398,25 @@ export function SectorReturns() {
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    api
-      .sectorReturns()
-      .then((res) => {
-        if (!active) return;
-        setData(res);
-        setError(null);
-      })
-      .catch((err) => {
-        if (!active) return;
+  const loadSectorReturns = useCallback(async () => {
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
+    try {
+      const res = await api.sectorReturns();
+      hasLoadedRef.current = true;
+      setData(res);
+      setError(null);
+    } catch (err) {
+      if (!hasLoadedRef.current) {
         setError(err instanceof Error ? err.message : "Unable to load sector returns data.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+      }
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  usePolling(loadSectorReturns, true);
 
   const currentGrid: SectorReturnGrid | null = data
     ? activeTab === "yearly"
@@ -437,17 +437,22 @@ export function SectorReturns() {
 
   const basisFootnote = data?.method_summary ?? "market cap";
   const calcDate = data?.calculated_at ?? data?.as_of ?? "";
+  const asOfPktText = data?.as_of_timestamp
+    ? `As of ${formatMarketTimestamp(data.as_of_timestamp)} PKT`
+    : data?.as_of
+      ? `As of ${data.as_of} PKT`
+      : "Loading history...";
 
   return (
     <div className="page-stack sr-page">
       <PageHeading
         title="PSX Sector Returns"
-        description="Price return ranked best to worst per period, calculated from stored daily closes (click any tile to inspect stocks)"
+        description="Price return ranked best to worst per period, calculated from stored daily closes and live quotes while open (click any tile to inspect stocks)"
         action={
           <div className="sr-status-chip">
             <span className="sr-status-dot" />
             <span>
-              {data ? `${data.stock_count}/${data.total_configured} Stocks • As of ${data.as_of}` : "Loading history..."}
+              {data ? `${data.stock_count}/${data.total_configured} Stocks • ${asOfPktText}` : "Loading history..."}
             </span>
           </div>
         }
@@ -535,7 +540,7 @@ export function SectorReturns() {
           title={gridTitle}
           action={
             <span className="sr-panel-meta">
-              {kingsOnly ? "Median of ★ Kings" : "Median of All Listed Stocks"} • Fixed sector colours • Swipe right on mobile
+              {asOfPktText} • {kingsOnly ? "Median of ★ Kings" : "Median of All Listed Stocks"} • Fixed sector colours • Swipe right on mobile
             </span>
           }
         >
@@ -582,7 +587,7 @@ export function SectorReturns() {
           title="Sector Kings"
           action={
             <span className="sr-panel-meta">
-              Median uses {kingsOnly ? "★ Kings only" : "All listed stocks"} • Sorted largest → smallest
+              {asOfPktText} • Median uses {kingsOnly ? "★ Kings only" : "All listed stocks"} • Sorted largest → smallest
             </span>
           }
         >

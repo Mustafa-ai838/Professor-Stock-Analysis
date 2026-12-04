@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database.base import Base, utc_now
@@ -71,3 +71,22 @@ class IntradayTick(Base):
     price: Mapped[float] = mapped_column(Float)
     volume: Mapped[int] = mapped_column(Integer, default=0)
     recorded_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+
+
+class SectorDailyClose(Base):
+    __tablename__ = "sector_daily_closes"
+    __table_args__ = (
+        UniqueConstraint("symbol", "trade_date", name="uq_sector_daily_closes_sym_date"),
+        Index("ix_sector_daily_closes_sym_date", "symbol", "trade_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(24), index=True)
+    trade_date: Mapped[str] = mapped_column(String(10), index=True)
+    open: Mapped[float | None] = mapped_column(Float, nullable=True)
+    high: Mapped[float | None] = mapped_column(Float, nullable=True)
+    low: Mapped[float | None] = mapped_column(Float, nullable=True)
+    close: Mapped[float] = mapped_column(Float)
+    volume: Mapped[int] = mapped_column(BigInteger, default=0)
+    source: Mapped[str] = mapped_column(String(32), default="PSX_LENS")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

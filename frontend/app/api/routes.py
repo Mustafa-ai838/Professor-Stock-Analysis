@@ -79,6 +79,7 @@ from ..services.market_state import (
 )
 from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
 from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe_metrics_map, hydrate_tf_cache_from_snapshot
+from ..services.eod_history import get_db_history_last_date, run_eod_catchup
 from ..services.sector_mapping import gics_sector_for, matches_sector_filter
 from ..services.sector_returns import _extract_bundle_overlay, get_sector_returns_payload
 from ..services.user_settings import (
@@ -259,6 +260,10 @@ def health(response: Response, db: Session = Depends(get_db)):
     last_daily = job_statuses.get(JOB_DAILY_UPDATE, {})
     last_price = job_statuses.get(JOB_LIVE_PRICE, {})
     last_keepalive = job_statuses.get(JOB_DB_KEEPALIVE, {})
+    history_last_date = get_db_history_last_date(db) if db_ok else None
+    last_success_time = last_daily.get("last_success_at")
+    last_daily_status = last_daily.get("status")
+    last_daily_error = last_daily.get("detail") if last_daily_status in {"error", "degraded"} else None
 
     if not db_ok:
         return JSONResponse(
@@ -299,6 +304,10 @@ def health(response: Response, db: Session = Depends(get_db)):
                 "last_price_update": last_price.get("last_success_at") or status["last_updated"],
                 "last_daily_update": last_daily.get("last_success_at") or last_daily.get("as_of"),
                 "last_daily_as_of": last_daily.get("as_of"),
+                "last_success_time": last_success_time,
+                "history_last_date": history_last_date,
+                "last_daily_status": last_daily_status,
+                "last_daily_error": last_daily_error,
                 "last_db_keepalive": last_keepalive.get("last_success_at"),
                 "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
                 "storage_backend": storage_backend_label(),
@@ -334,6 +343,10 @@ def health(response: Response, db: Session = Depends(get_db)):
                 "last_price_update": last_price.get("last_success_at") or fallback_updated,
                 "last_daily_update": last_daily.get("last_success_at") or last_daily.get("as_of"),
                 "last_daily_as_of": last_daily.get("as_of"),
+                "last_success_time": last_success_time,
+                "history_last_date": history_last_date,
+                "last_daily_status": last_daily_status,
+                "last_daily_error": last_daily_error,
                 "last_db_keepalive": last_keepalive.get("last_success_at"),
                 "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
                 "storage_backend": storage_backend_label(),
@@ -357,6 +370,10 @@ def health(response: Response, db: Session = Depends(get_db)):
         "last_price_update": last_price.get("last_success_at") or last_updated_iso,
         "last_daily_update": last_daily.get("last_success_at") or last_updated_iso,
         "last_daily_as_of": last_daily.get("as_of"),
+        "last_success_time": last_success_time,
+        "history_last_date": history_last_date,
+        "last_daily_status": last_daily_status,
+        "last_daily_error": last_daily_error,
         "last_db_keepalive": last_keepalive.get("last_success_at"),
         "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
         "storage_backend": storage_backend_label(),
@@ -912,7 +929,7 @@ def sector_returns(response: Response, db: Session = Depends(get_db)):
     _no_store(response)
     active_provider = provider if _uses_psx_lens() else None
     db_overlay = load_market_snapshot(db, SNAPSHOT_SECTOR_RETURNS_LIVE)
-    return get_sector_returns_payload(provider=active_provider, db_overlay=db_overlay)
+    return get_sector_returns_payload(provider=active_provider, db_overlay=db_overlay, db=db)
 
 
 @router.get("/screener")
@@ -2539,15 +2556,23 @@ def save_stock_note(
 def cron_daily_update(
     response: Response,
     authorization: str | None = Header(default=None),
+    x_cron_secret: str | None = Header(default=None),
     secret: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    """Scheduled daily cloud job: DB keep-alive, daily close snapshot, and sector returns/kings refresh."""
+    """Scheduled daily cloud job: DB keep-alive, idempotent EOD catch-up to DB, and sector returns refresh."""
     _no_store(response)
     configured_secret = (os.getenv("CRON_SECRET") or "").strip()
+    is_hosted = bool(os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT"))
+    if is_hosted and not configured_secret:
+        logger.error("Rejected /api/cron/daily request: CRON_SECRET is not configured in hosted environment.")
+        raise HTTPException(status_code=401, detail="CRON_SECRET is not configured.")
     if configured_secret:
-        token = (authorization or "").replace("Bearer ", "").strip() or (secret or "").strip()
-        if not secrets.compare_digest(token, configured_secret):
+        auth_val = (authorization or "").strip()
+        bearer_token = auth_val[7:].strip() if auth_val.lower().startswith("bearer ") else auth_val
+        token = bearer_token or (x_cron_secret or "").strip() or (secret or "").strip()
+        if not token or not secrets.compare_digest(token, configured_secret):
+            logger.warning("Rejected unauthorized /api/cron/daily request.")
             raise HTTPException(status_code=401, detail="Invalid cron authorization.")
 
     db.execute(select(1))
@@ -2562,13 +2587,14 @@ def cron_daily_update(
     )
 
     if not _uses_psx_lens():
-        sr_payload = get_sector_returns_payload(provider=None, force_refresh=True)
+        sr_payload = get_sector_returns_payload(provider=None, db=db, force_refresh=True)
+        h_last = get_db_history_last_date(db) or sr_payload.get("as_of")
         record_job_status(
             db,
             JOB_DAILY_UPDATE,
             status="ok",
             success=True,
-            as_of=sr_payload.get("as_of"),
+            as_of=h_last,
             detail="Demo daily update completed",
         )
         return {
@@ -2577,13 +2603,41 @@ def cron_daily_update(
             "database_keepalive_at": keepalive_ts,
             "daily_update_at": utc_now_iso(),
             "as_of": sr_payload.get("as_of"),
+            "history_last_date": h_last,
             "sector_returns_as_of": sr_payload.get("as_of"),
             "stocks_updated": 0,
+            "kse100_updated": False,
+            "rows_inserted": 0,
+            "errors": [],
         }
 
     errors: list[str] = []
     stocks_updated = 0
     latest_as_of: str | None = None
+    catchup_res: dict[str, Any] = {
+        "stocks_updated": 0,
+        "kse100_updated": False,
+        "rows_inserted": 0,
+        "rows_updated": 0,
+        "seeded_rows": 0,
+        "history_last_date": None,
+        "split_events": [],
+        "errors": [],
+    }
+
+    try:
+        catchup_res = run_eod_catchup(
+            db,
+            include_seed_if_empty=True,
+            time_budget_seconds=18.0,
+            sync_legacy_stocks=False,
+        )
+        if catchup_res.get("errors"):
+            errors.extend(catchup_res["errors"])
+            logger.error("Daily EOD catch-up reported errors: %s", "; ".join(catchup_res["errors"])[:450])
+    except Exception as err:
+        logger.exception("Daily EOD catch-up failed unexpectedly: %s", type(err).__name__)
+        errors.append(f"eod_catchup: {type(err).__name__}: {err}")
 
     try:
         overview_payload = provider.market_overview()
@@ -2597,6 +2651,7 @@ def cron_daily_update(
             record_price_job=True,
         )
     except Exception as err:
+        logger.error("Cron overview snapshot failed: %s", err)
         errors.append(f"overview: {err}")
 
     try:
@@ -2612,6 +2667,7 @@ def cron_daily_update(
             record_price_job=True,
         )
     except Exception as err:
+        logger.error("Cron batch quotes snapshot failed: %s", err)
         errors.append(f"quotes: {err}")
 
     try:
@@ -2624,6 +2680,7 @@ def cron_daily_update(
             source=provider.source,
         )
     except Exception as err:
+        logger.error("Cron stocks catalog snapshot failed: %s", err)
         errors.append(f"stocks: {err}")
 
     overlay_doc: dict[str, Any] | None = load_market_snapshot(db, SNAPSHOT_SECTOR_RETURNS_LIVE)
@@ -2646,6 +2703,7 @@ def cron_daily_update(
                     source=provider.source,
                 )
     except Exception as err:
+        logger.error("Cron bundle overlay snapshot failed: %s", err)
         errors.append(f"bundle: {err}")
 
     if isinstance(bundle, dict) and isinstance(bundle.get("stocks"), list):
@@ -2661,31 +2719,47 @@ def cron_daily_update(
                     source=provider.source,
                 )
         except Exception as err:
+            logger.error("Cron screener TF snapshot failed: %s", err)
             errors.append(f"screener_tf: {err}")
 
     sr_payload = get_sector_returns_payload(
         provider=provider,
         db_overlay=overlay_doc,
+        db=db,
         force_refresh=True,
     )
     sr_as_of = sr_payload.get("as_of")
-    job_ok = len(errors) == 0 or stocks_updated > 0
+    history_last = catchup_res.get("history_last_date") or get_db_history_last_date(db) or sr_as_of
+    eod_stocks_updated = max(stocks_updated, int(catchup_res.get("stocks_updated") or 0))
+    job_ok = len(errors) == 0 or (int(catchup_res.get("rows_inserted") or 0) > 0 or eod_stocks_updated > 0)
     record_job_status(
         db,
         JOB_DAILY_UPDATE,
-        status="ok" if not errors else ("degraded" if stocks_updated > 0 else "error"),
-        success=job_ok,
-        as_of=sr_as_of or (latest_as_of[:10] if isinstance(latest_as_of, str) else None),
-        detail="Daily EOD & sector returns refresh completed" if not errors else "; ".join(errors)[:450],
+        status="ok" if not errors else ("degraded" if job_ok else "error"),
+        success=(len(errors) == 0),
+        as_of=history_last or sr_as_of or (latest_as_of[:10] if isinstance(latest_as_of, str) else None),
+        detail=(
+            f"Daily EOD catch-up completed (inserted={catchup_res.get('rows_inserted', 0)}, "
+            f"updated={catchup_res.get('rows_updated', 0)}, history_last_date={history_last})"
+        )
+        if not errors
+        else "; ".join(errors)[:450],
     )
     return {
-        "status": "ok" if not errors else "degraded",
+        "status": "ok" if not errors else ("degraded" if job_ok else "error"),
         "data_source": provider.source,
         "database_keepalive_at": keepalive_ts,
         "daily_update_at": utc_now_iso(),
         "as_of": sr_as_of,
+        "history_last_date": history_last,
         "sector_returns_as_of": sr_as_of,
-        "stocks_updated": stocks_updated,
+        "stocks_updated": eod_stocks_updated,
+        "eod_stocks_updated": catchup_res.get("stocks_updated", 0),
+        "kse100_updated": catchup_res.get("kse100_updated", False),
+        "rows_inserted": catchup_res.get("rows_inserted", 0),
+        "rows_updated": catchup_res.get("rows_updated", 0),
+        "seeded_rows": catchup_res.get("seeded_rows", 0),
+        "split_events": catchup_res.get("split_events", []),
         "errors": errors,
     }
 
