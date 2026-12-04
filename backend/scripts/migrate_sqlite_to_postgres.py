@@ -626,6 +626,13 @@ def migrate_sqlite_to_target(
 
 
 def main() -> int:
+    from dotenv import load_dotenv
+
+    repo_root = BACKEND_DIR.parent
+    for env_file in (repo_root / ".env.local", BACKEND_DIR / ".env.local"):
+        if env_file.is_file():
+            load_dotenv(env_file, override=True)
+
     parser = argparse.ArgumentParser(description="Safely migrate local SQLite data to PostgreSQL without duplicates.")
     parser.add_argument(
         "--sqlite-path",
@@ -648,13 +655,14 @@ def main() -> int:
         args.target_url
         or os.getenv("DATABASE_URL")
         or os.getenv("POSTGRES_URL")
+        or os.getenv("DATABASE_URL_UNPOOLED")
         or os.getenv("NEON_DATABASE_URL")
         or os.getenv("SUPABASE_DB_URL")
         or ""
     ).strip()
-    if not target_url:
+    if not target_url or target_url.lower().startswith("sqlite"):
         print(
-            "ERROR: No target database URL supplied. Set DATABASE_URL (without printing it) or pass --target-url.",
+            "ERROR: No PostgreSQL target URL found. Paste DATABASE_URL=postgresql://... into .env.local (without printing it) or pass --target-url.",
             file=sys.stderr,
         )
         return 1

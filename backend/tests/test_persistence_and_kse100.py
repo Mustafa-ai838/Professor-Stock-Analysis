@@ -284,6 +284,17 @@ class PersistenceAndKse100Tests(unittest.TestCase):
                 _resolve_database_url()
             self.assertIn("scheme=https", str(ctx.exception))
 
+        # When DATABASE_URL holds an invalid value, fall back to valid POSTGRES_URL/NEON_DATABASE_URL
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": "invalid_80_char_token_without_scheme_or_at_sign",
+                "POSTGRES_URL": "postgresql://neondb_owner:secretpass@ep-demo.aws.neon.tech/neondb?sslmode=require",
+            },
+        ):
+            fb_url, _ = _resolve_database_url()
+            self.assertTrue(fb_url.startswith("postgresql+"))
+
         # Idempotent migration from active SQLite DB into a fresh target DB (run twice -> 0 duplicates on run 2)
         from app.database.session import DATABASE_URL as ACTIVE_DB_URL
 

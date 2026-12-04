@@ -23,33 +23,56 @@ def sanitize_db_error(message: str) -> str:
     return cleaned[:240]
 
 
+_ENV_DB_KEYS = (
+    "DATABASE_URL",
+    "POSTGRES_URL",
+    "POSTGRES_PRISMA_URL",
+    "POSTGRES_URL_NON_POOLING",
+    "DATABASE_URL_UNPOOLED",
+    "NEON_DATABASE_URL",
+    "SUPABASE_DB_URL",
+)
+
+
+def _extract_candidate_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    pg_match = re.search(r"(?:postgresql|postgres)(?:\+[a-zA-Z0-9_]+)?://[^\s'\"`<>\\]+", url, flags=re.IGNORECASE)
+    if pg_match:
+        return pg_match.group(0)
+    for prefix in _ENV_DB_KEYS:
+        if re.match(rf"^{prefix}\s*=", url, flags=re.IGNORECASE):
+            url = url.split("=", 1)[1].strip()
+    if url.lower().startswith("psql "):
+        url = url[5:].strip()
+    return url.strip().strip("'\"`")
+
+
 def _resolve_database_url() -> tuple[str, dict]:
-    raw_url = (
-        os.getenv("DATABASE_URL")
-        or os.getenv("POSTGRES_URL")
-        or os.getenv("POSTGRES_PRISMA_URL")
-        or os.getenv("POSTGRES_URL_NON_POOLING")
-        or os.getenv("SUPABASE_DB_URL")
-        or os.getenv("NEON_DATABASE_URL")
-    )
-    if not raw_url:
+    candidates = [(name, os.getenv(name, "").strip()) for name in _ENV_DB_KEYS if os.getenv(name, "").strip()]
+    if not candidates:
         if os.getenv("VERCEL"):
             return "sqlite:////tmp/professor_stocks.db", {"check_same_thread": False}
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
         local_db = (target_dir / "professor_stocks.db").as_posix()
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
-    url = raw_url.strip()
-    pg_match = re.search(r"(?:postgresql|postgres)(?:\+[a-zA-Z0-9_]+)?://[^\s'\"`<>\\]+", url, flags=re.IGNORECASE)
-    if pg_match:
-        url = pg_match.group(0)
-    else:
-        for prefix in ("DATABASE_URL", "POSTGRES_URL", "NEON_DATABASE_URL", "SUPABASE_DB_URL"):
-            if re.match(rf"^{prefix}\s*=", url, flags=re.IGNORECASE):
-                url = url.split("=", 1)[1].strip()
-        if url.lower().startswith("psql "):
-            url = url[5:].strip()
-        url = url.strip().strip("'\"`")
+    url = ""
+    invalid_notes: list[str] = []
+    for name, raw_val in candidates:
+        extracted = _extract_candidate_url(raw_val)
+        lower_ext = extracted.lower()
+        if lower_ext.startswith(("postgresql://", "postgresql+", "postgres://", "sqlite")):
+            url = extracted
+            break
+        scheme = urlparse(extracted).scheme.lower()
+        invalid_notes.append(f"{name}(scheme={scheme or 'none'},len={len(extracted)},has_at={'@' in extracted})")
+
+    if not url:
+        raise ValueError(
+            "Unsupported DATABASE_URL format ["
+            + "; ".join(invalid_notes)
+            + "]. Expected postgresql://... connection string from Neon/Supabase."
+        )
 
     if url == "sqlite:///./professor_stocks.db" and not os.getenv("VERCEL"):
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
