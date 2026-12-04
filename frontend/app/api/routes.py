@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
 from ..database.base import utc_now
-from ..database.session import is_ephemeral_storage, storage_backend_label
+from ..database.session import get_db_init_error, is_ephemeral_storage, sanitize_db_error, storage_backend_label
 from ..models import (
     DividendRecord,
     HistoricalPrice,
@@ -244,13 +244,15 @@ def _no_store(response: Response) -> None:
 @router.api_route("/health", methods=["GET", "HEAD"])
 def health(response: Response, db: Session = Depends(get_db)):
     _no_store(response)
-    db_ok = True
-    db_error: str | None = None
-    try:
-        db.execute(select(1))
-    except Exception as error:
-        db_ok = False
-        db_error = str(error)[:240]
+    init_err = get_db_init_error()
+    db_ok = init_err is None
+    db_error: str | None = init_err
+    if db_ok:
+        try:
+            db.execute(select(1))
+        except Exception as error:
+            db_ok = False
+            db_error = f"{type(error).__name__}: {sanitize_db_error(str(error))}"
 
     market_hours = market_data_config.market_hours_dict()
     job_statuses = get_job_statuses(db) if db_ok else {}

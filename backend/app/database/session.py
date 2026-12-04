@@ -1,6 +1,8 @@
 import importlib.util
 import os
+import re
 import ssl
+import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -13,6 +15,12 @@ from .base import Base
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(_BACKEND_DIR / ".env")
+
+
+def sanitize_db_error(message: str) -> str:
+    """Strip any embedded credentials or full connection strings from error messages."""
+    cleaned = re.sub(r"[a-zA-Z0-9_+.-]+://[^@\s]+@[^\s'\"]+", "[REDACTED_DB_URL]", str(message))
+    return cleaned[:240]
 
 
 def _resolve_database_url() -> tuple[str, dict]:
@@ -32,9 +40,12 @@ def _resolve_database_url() -> tuple[str, dict]:
         return f"sqlite:///{local_db}", {"check_same_thread": False}
 
     url = raw_url.strip()
+    for prefix in ("DATABASE_URL=", "POSTGRES_URL=", "NEON_DATABASE_URL=", "SUPABASE_DB_URL="):
+        if url.startswith(prefix):
+            url = url[len(prefix):].strip()
     if url.lower().startswith("psql "):
         url = url[5:].strip()
-    if len(url) >= 2 and url[0] == url[-1] and url[0] in {"'", '"'}:
+    while len(url) >= 2 and url[0] == url[-1] and url[0] in {"'", '"', "`"}:
         url = url[1:-1].strip()
     if url == "sqlite:///./professor_stocks.db" and not os.getenv("VERCEL"):
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
@@ -92,7 +103,32 @@ def _resolve_database_url() -> tuple[str, dict]:
     return urlunparse(parsed), connect_args
 
 
-DATABASE_URL, connect_args = _resolve_database_url()
+_DB_INIT_LOCK = threading.Lock()
+_DB_INITIALIZED_ENGINE_ID: int | None = None
+_DB_INIT_ERROR: str | None = None
+_ENGINE_INIT_ERROR: str | None = None
+
+try:
+    DATABASE_URL, connect_args = _resolve_database_url()
+except Exception as exc:  # pragma: no cover - defensive import guard
+    _ENGINE_INIT_ERROR = f"{type(exc).__name__}: {sanitize_db_error(str(exc))}"
+    DATABASE_URL = "sqlite:////tmp/professor_stocks_fallback.db" if os.getenv("VERCEL") else "sqlite:///./professor_stocks.db"
+    connect_args = {"check_same_thread": False}
+
+
+def set_db_init_state(initialized: bool, error: str | None = None, target_engine=None) -> None:
+    global _DB_INITIALIZED_ENGINE_ID, _DB_INIT_ERROR
+    with _DB_INIT_LOCK:
+        _DB_INITIALIZED_ENGINE_ID = id(target_engine or engine) if initialized else None
+        _DB_INIT_ERROR = sanitize_db_error(error) if error else None
+
+
+def get_db_init_error() -> str | None:
+    return _ENGINE_INIT_ERROR or _DB_INIT_ERROR
+
+
+def is_db_initialized() -> bool:
+    return _DB_INITIALIZED_ENGINE_ID == id(engine) and _ENGINE_INIT_ERROR is None
 
 
 def is_ephemeral_storage() -> bool:
@@ -117,11 +153,21 @@ _engine_kwargs: dict = {"connect_args": connect_args, "pool_pre_ping": True}
 if DATABASE_URL.startswith("postgresql") and os.getenv("VERCEL"):
     _engine_kwargs["poolclass"] = NullPool
 
-engine = create_engine(DATABASE_URL, **_engine_kwargs)
+try:
+    engine = create_engine(DATABASE_URL, **_engine_kwargs)
+except Exception as exc:  # pragma: no cover - defensive import guard
+    _ENGINE_INIT_ERROR = f"{type(exc).__name__}: {sanitize_db_error(str(exc))}"
+    fallback_url = "sqlite:////tmp/professor_stocks_fallback.db" if os.getenv("VERCEL") else "sqlite:///./professor_stocks.db"
+    engine = create_engine(fallback_url, connect_args={"check_same_thread": False}, pool_pre_ping=True)
+
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
 def get_db():
+    if not is_db_initialized() and _ENGINE_INIT_ERROR is None:
+        from ..main import ensure_database_initialized
+
+        ensure_database_initialized()
     db = SessionLocal()
     try:
         yield db

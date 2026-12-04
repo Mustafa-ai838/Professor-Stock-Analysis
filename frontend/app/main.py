@@ -21,14 +21,32 @@ from .models.chart_drawing import ChartDrawingDocument
 from .api import initialize_database, router
 from .api.chart_drawings import router as chart_drawings_router
 from .database import Base, SessionLocal, engine
+from .database.session import get_db_init_error, is_db_initialized, sanitize_db_error, set_db_init_state
 from .services.intraday_collector import run_collector_loop
+
+_init_logger = logging.getLogger(__name__)
+
+
+def ensure_database_initialized(*, force: bool = False) -> str | None:
+    """Create missing tables/columns safely without crashing ASGI startup on transient DB errors."""
+    if not force and is_db_initialized():
+        return None
+    try:
+        Base.metadata.create_all(bind=engine, checkfirst=True)
+        with SessionLocal() as db:
+            initialize_database(db)
+        set_db_init_state(True, None, engine)
+        return None
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {sanitize_db_error(str(exc))}"
+        set_db_init_state(False, detail)
+        _init_logger.exception("Database initialization deferred due to error: %s", detail)
+        return detail
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    with SessionLocal() as db:
-        initialize_database(db)
+    ensure_database_initialized(force=True)
     collector_task = asyncio.create_task(run_collector_loop())
     try:
         yield

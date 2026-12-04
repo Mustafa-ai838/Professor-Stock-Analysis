@@ -132,7 +132,7 @@ def _collect_sync() -> int:
 
 async def run_collector_loop() -> None:
     """Background loop that polls psx.com.pk every 60s while PSX market is open."""
-    if os.getenv("DISABLE_INTRADAY_COLLECTOR") == "1" or os.getenv("PYTEST_CURRENT_TEST"):
+    if os.getenv("VERCEL") or os.getenv("DISABLE_INTRADAY_COLLECTOR") == "1" or os.getenv("PYTEST_CURRENT_TEST"):
         return
     while True:
         try:
