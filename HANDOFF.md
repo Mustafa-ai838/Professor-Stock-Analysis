@@ -20,6 +20,13 @@
 - **GitHub Actions backup scheduler** (`.github/workflows/daily-psx-update.yml`): triggers `GET /api/cron/daily` and `GET /api/health` daily at `12:15 UTC` (17:15 PKT).
 - **`/api/health` (`GET` & `HEAD`)**: Verifies site, database (`SELECT 1`), and upstream `PSX_LENS` status, and reports `last_price_update`, `last_daily_update`, `last_daily_as_of`, `last_db_keepalive`, and `storage_backend`.
 
-### Required User Action for Shared Persistent DB & Uptime Alerts
-- Set `DATABASE_URL` (e.g. free Neon or Supabase Postgres connection string) in **Vercel Dashboard -> Project Settings -> Environment Variables** (`Production` + `Preview`) and `.env` locally — `/api/health` currently shows `storage_backend: "sqlite_ephemeral_tmp"` on Vercel until `DATABASE_URL` is added.
-- Configure free **UptimeRobot** monitors for `https://professor-stock-analysis.vercel.app/` and `https://professor-stock-analysis.vercel.app/api/health` with email alert contact enabled.
+## 3. PostgreSQL / Neon & Persistence Hardening (Commit `6ff8ed7`)
+
+- **Database driver & URL handling**: Root `requirements.txt` now includes `pg8000>=1.31.2,<2.0`. `backend/app/database/session.py` (synced to `frontend/app/database/session.py`) sanitizes surrounding quotes / `psql ` prefixes, coerces unavailable `postgresql+*` drivers to `pg8000`, configures TLS (`ssl_context`, `timeout=10`), strips unsupported query params (`sslmode`, `channel_binding`, `pgbouncer`, `supa`, `connect_timeout`, `schema`, etc.), and uses `NullPool` when `VERCEL` is set.
+- **Idempotent migration script**: `backend/scripts/migrate_sqlite_to_postgres.py` safely copies `sectors`, `stocks`, `dividend_records`, `users`, `user_preferences`, `screener_settings`, `watchlist_stocks`, `watchlist_groups`, `watchlist_group_items`, `price_alerts`, `portfolio_holdings`, `stock_notes`, and `chart_drawing_documents` (plus optional `--include-history`) without duplicates and resets PostgreSQL serial sequences (`setval`). Never prints or logs `DATABASE_URL`.
+- **Save reliability & isolation**: Frontend `saveWithRetry` (`frontend/src/services/persistence.ts`) writes DB first, retries transient failures once, logs the real cause (`console.error`), updates local cache and `"Saved"` only after DB success, and exposes `"Save failed: <reason>"`. Backend `_commit_with_log` (`routes.py`, `chart_drawings.py`) logs server DB errors cleanly and isolates partial preference/screener/sector-returns saves.
+
+### Required Next Steps to Unblock Live Migration & Logs
+1. Fix Vercel Production `DATABASE_URL`: `/api/health` currently reports `ValueError: Unsupported DATABASE_URL format (scheme=none, len=80, has_at=False)`. Replace that 80-character value in **Vercel Dashboard -> Project Settings -> Environment Variables -> `DATABASE_URL` (Production)** with the full **PostgreSQL Connection String** from Neon Console -> Connect (must start with `postgresql://` and include `@...neon.tech/...`), then redeploy.
+2. Run `backend/scripts/migrate_sqlite_to_postgres.py` against that Neon `postgresql://...` connection string to populate Neon with all backed-up data from `backend/professor_stocks.db`.
+3. Re-test `/api/health` (`storage_backend: "postgresql"`, `storage_persistent: true`) and live save flows across reload, redeploy, and another browser.
