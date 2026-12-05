@@ -1416,6 +1416,27 @@ export function Market() {
     }
   }
 
+  async function handleSaveScreenerAsGroup() {
+    if (!screenerResult?.symbols?.length) return;
+    const name = window.prompt("Name for the new group (snapshot of screener results):");
+    if (!name || !name.trim()) return;
+    const clean = name.trim();
+    try {
+      const res = await saveWithRetry(
+        `create watchlist group ${clean}`,
+        () => api.createWatchlistGroup(clean, screenerResult.symbols.map((s) => s.toUpperCase())),
+        {
+          onSaved: (saved) => {
+            setWatchlistGroups((prev) => [...prev, saved.item]);
+          },
+        },
+      );
+      setWlNotice({ kind: "success", text: res.message });
+    } catch (err) {
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
+    }
+  }
+
   async function handleRenameGroup(group: WatchlistGroup, nextNameRaw: string) {
     const nextName = nextNameRaw.trim();
     if (!nextName || nextName === group.name) {
@@ -2351,11 +2372,14 @@ export function Market() {
               );
             })
           )}
-           {screenerTabActive && screenerResult && (
-             <div className="tv-wl-empty" style={{ opacity: 0.85 }}>
-               {screenerResult.summary} · {screenerResult.count} stocks · as of {new Date(screenerResult.updatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit", hour12: false })} PKT
-             </div>
-           )}
+            {screenerTabActive && screenerResult && (
+              <div className="tv-wl-empty" style={{ opacity: 0.85, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>{screenerResult.summary} · {screenerResult.count} stocks</span>
+                <button type="button" onClick={() => void handleSaveScreenerAsGroup()} style={{ background: "none", border: "1px solid #e5e7eb", borderRadius: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 }}>
+                  Save as group
+                </button>
+              </div>
+            )}
            {!loadingWatchlist && filteredWatchlist.length === 0 && (
              <div className="tv-wl-empty">
                {activeGroup && activeGroup.symbols.length === 0
