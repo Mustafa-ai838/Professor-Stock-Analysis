@@ -365,25 +365,42 @@ export function TradingViewChart({
     setChartReady(false);
 
     // --- PANE 0: Main Candlestick Chart ---
-    const candleSeries = chart.addSeries(
-      CandlestickSeries,
-      {
-        upColor: "#089981",
-        downColor: "#f23645",
-        borderVisible: true,
-        borderUpColor: "#089981",
-        borderDownColor: "#f23645",
-        wickVisible: true,
-        wickUpColor: "#089981",
-        wickDownColor: "#f23645",
-        priceLineVisible: true,
-        priceLineColor: "#2962ff",
-        priceLineStyle: LineStyle.Dashed,
-        priceLineWidth: 1,
-        lastValueVisible: true,
-      },
-      0,
-    );
+     const candleSeries = chart.addSeries(
+       CandlestickSeries,
+       {
+         upColor: "#089981",
+         downColor: "#f23645",
+         borderVisible: true,
+         borderUpColor: "#089981",
+         borderDownColor: "#f23645",
+         wickVisible: true,
+         wickUpColor: "#089981",
+         wickDownColor: "#f23645",
+         priceLineVisible: true,
+         priceLineColor: "#2962ff",
+         priceLineStyle: LineStyle.Dashed,
+         priceLineWidth: 1,
+         lastValueVisible: true,
+       },
+       0,
+     );
+     const mainLineSeries = chart.addSeries(
+       LineSeries,
+       {
+         color: "#2962ff",
+         lineWidth: 2,
+         priceLineVisible: true,
+         priceLineColor: "#2962ff",
+         priceLineStyle: LineStyle.Dashed,
+         lastValueVisible: true,
+         crosshairMarkerVisible: true,
+       },
+       0,
+     );
+     mainLineSeries.setData(cleanBars.map((bar, i) => ({ time: chartTimes[i], value: bar.close })));
+     const showLine = chartType === "line" || isCloseOnlyIndex;
+     candleSeries.applyOptions({ visible: !showLine });
+     mainLineSeries.applyOptions({ visible: showLine });
 
     if (isCloseOnlyIndex) {
       candleSeries.setData(
@@ -797,9 +814,8 @@ export function TradingViewChart({
       candleSeriesRef.current = null;
       setChartReady(false);
     };
-  }, [cleanBars, chartTimes, computed, indicators, isIntraday, symbol, timeframe]);
+   }, [cleanBars, chartTimes, computed, indicators, isIntraday, symbol, timeframe, chartType]);
 
-  // Update Log scale mode & saved pane proportions in-place without rebuilding chart
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
