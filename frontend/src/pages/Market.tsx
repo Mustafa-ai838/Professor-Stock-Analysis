@@ -1172,6 +1172,14 @@ export function Market() {
     [watchlistGroups, activeGroupId],
   );
 
+  // Reset list filters when switching groups so group stocks are not hidden
+  useEffect(() => {
+    if (activeGroup) {
+      setSelectedSector("Any Sector");
+      setShowFavoritesOnly(false);
+    }
+  }, [activeGroupId]);
+
   // Ensure stocks assigned to any Watchlist Group always have quote data even if not in All Saved
   useEffect(() => {
     if (watchlistGroups.length === 0) return;
@@ -2284,19 +2292,28 @@ export function Market() {
               );
             })
           )}
-          {!loadingWatchlist && filteredWatchlist.length === 0 && (
-            <div className="tv-wl-empty">
-              {activeGroup && activeGroup.symbols.length === 0
-                ? "No stocks in this group yet — add one"
-                : activeGroup
-                ? `No stocks match filters inside ${activeGroup.name}.`
-                : watchlistStocks.length === 0
-                ? "Your watchlist is empty. Search above to add PSX stocks."
-                : showFavoritesOnly
-                ? `No Favourite stocks${selectedSector !== "Any Sector" ? ` in ${selectedSector}` : ""}. Click the star beside a stock.`
-                : `No saved ${selectedSector} stocks in your watchlist.`}
-            </div>
-          )}
+           {!loadingWatchlist && filteredWatchlist.length === 0 && (
+             <div className="tv-wl-empty">
+               {activeGroup && activeGroup.symbols.length === 0
+                 ? "No stocks in this group yet — add one"
+                 : activeGroup && selectedSector !== "Any Sector"
+                 ? (
+                     <>
+                       {activeGroup.symbols.length} stocks hidden by filter: {selectedSector} —{" "}
+                       <button type="button" onClick={() => setSelectedSector("Any Sector")} style={{ background: "none", border: "none", color: "#2962ff", cursor: "pointer", padding: 0 }}>
+                         Clear filter
+                       </button>
+                     </>
+                   )
+                 : activeGroup
+                 ? `No stocks match filters inside ${activeGroup.name}.`
+                 : watchlistStocks.length === 0
+                 ? "Your watchlist is empty. Search above to add PSX stocks."
+                 : showFavoritesOnly
+                 ? `No Favourite stocks${selectedSector !== "Any Sector" ? ` in ${selectedSector}` : ""}. Click the star beside a stock.`
+                 : `No saved ${selectedSector} stocks in your watchlist.`}
+             </div>
+           )}
         </div>
 
         <div className="tv-wl-footer-hint">
