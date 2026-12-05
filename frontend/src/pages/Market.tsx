@@ -1198,13 +1198,13 @@ export function Market() {
     return () => window.removeEventListener("keydown", handler);
   }, [screenerTabActive, screenerResult, selectedSymbol]);
 
-  // Reset list filters when switching groups so group stocks are not hidden
+  // Reset list filters when switching to any non-All-Saved tab so stocks are not hidden
   useEffect(() => {
-    if (activeGroup) {
+    if (activeGroup || screenerTabActive) {
       setSelectedSector("Any Sector");
       setShowFavoritesOnly(false);
     }
-  }, [activeGroupId]);
+  }, [activeGroupId, screenerTabActive]);
 
   // Ensure stocks assigned to any Watchlist Group always have quote data even if not in All Saved
   useEffect(() => {
@@ -2229,7 +2229,7 @@ export function Market() {
             type="button"
             className={`tv-wl-filter-btn tv-wl-fav-pill ${showFavoritesOnly ? "active" : ""}`}
             onClick={() => setShowFavoritesOnly((prev) => !prev)}
-            title="Show Favourite stocks only"
+            title="Favourite stocks: starred in this sector / total starred"
           >
             <Star size={12} fill={showFavoritesOnly || favoritesCount > 0 ? "#eab308" : "none"} color="#eab308" />
             <span>{favoritesCount}</span>
@@ -2245,7 +2245,7 @@ export function Market() {
 
         <div className={`tv-wl-rows ${listRefreshError ? "is-stale" : ""}`}>
           {/* Pinned Benchmark Index Row shown in All Saved view */}
-          {activeGroup === null && (
+           {activeGroup === null && !screenerTabActive && (
           <div
             role="button"
             tabIndex={0}
@@ -2373,11 +2373,13 @@ export function Market() {
             })
           )}
             {screenerTabActive && screenerResult && (
-              <div className="tv-wl-empty" style={{ opacity: 0.85, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>{screenerResult.summary} · {screenerResult.count} stocks</span>
-                <button type="button" onClick={() => void handleSaveScreenerAsGroup()} style={{ background: "none", border: "1px solid #e5e7eb", borderRadius: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 }}>
-                  Save as group
-                </button>
+              <div className="tv-wl-empty" style={{ opacity: 0.85 }}>
+                <div>{screenerResult.summary} · {screenerResult.count} stocks</div>
+                <div style={{ marginTop: 6 }}>
+                  <button type="button" onClick={() => void handleSaveScreenerAsGroup()} style={{ background: "none", border: "1px solid #e5e7eb", borderRadius: 4, padding: "4px 10px", cursor: "pointer", fontSize: 12 }}>
+                    Save as group
+                  </button>
+                </div>
               </div>
             )}
            {!loadingWatchlist && filteredWatchlist.length === 0 && (
