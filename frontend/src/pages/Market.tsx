@@ -1596,8 +1596,12 @@ export function Market() {
   };
 
   const handleSelectTimeframe = (tf: string) => {
-    setTimeframe(tf);
-    persistChartVisualSettings(indicators, tf, { rsiHeightRatio });
+    // Debounce to avoid rapid re-fetches
+    if ((window as any).__tfTimer) clearTimeout((window as any).__tfTimer);
+    (window as any).__tfTimer = setTimeout(() => {
+      setTimeframe(tf);
+      persistChartVisualSettings(indicators, tf, { rsiHeightRatio });
+    }, 300);
   };
 
   const handleUpdateIndicators = (next: ChartIndicatorsState) => {
