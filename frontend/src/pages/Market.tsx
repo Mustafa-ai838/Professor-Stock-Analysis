@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Bell, BellRing, Check, ChevronDown, Focus, FolderPlus, Info, Layers3, NotebookPen, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { Bell, BellRing, Check, ChevronDown, Filter, Focus, FolderPlus, Info, Layers3, NotebookPen, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import { useAuth } from "../services/auth";
 import {
@@ -326,6 +326,7 @@ export function Market() {
   watchlistStocksRef.current = watchlistStocks;
   const [watchlistGroups, setWatchlistGroups] = useState<WatchlistGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [screenerTabActive, setScreenerTabActive] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [showGroupCreate, setShowGroupCreate] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
@@ -1167,10 +1168,35 @@ export function Market() {
     }
   }
 
-  const activeGroup = useMemo(
-    () => watchlistGroups.find((g) => g.id === activeGroupId) ?? null,
-    [watchlistGroups, activeGroupId],
-  );
+  const screenerResult = useMemo(() => {
+    try {
+      const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+      const raw = localStorage.getItem(`psa_screener_results_v1:${email}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.symbols)) return null;
+      return parsed as { symbols: string[]; summary: string; count: number; updatedAt: number };
+    } catch {
+      return null;
+    }
+  }, [activeGroupId, screenerTabActive]);
+
+  // Arrow-key navigation in Screener tab
+  useEffect(() => {
+    if (!screenerTabActive || !screenerResult?.symbols?.length) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const syms = screenerResult.symbols;
+      const idx = syms.findIndex((s) => s.toUpperCase() === (selectedSymbol || "").toUpperCase());
+      let next = idx;
+      if (e.key === "ArrowDown") next = Math.min(syms.length - 1, (idx < 0 ? 0 : idx + 1));
+      else next = Math.max(0, (idx < 0 ? 0 : idx - 1));
+      selectStock(syms[next]);
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [screenerTabActive, screenerResult, selectedSymbol]);
 
   // Reset list filters when switching groups so group stocks are not hidden
   useEffect(() => {
@@ -1223,13 +1249,38 @@ export function Market() {
   }, [watchlistStocks]);
 
   // Filter Watchlist / active Group; resolve group stocks cleanly from saved or catalog rows; Favourites on top
+  const activeGroup = useMemo(
+    () => watchlistGroups.find((g) => g.id === activeGroupId) ?? null,
+    [watchlistGroups, activeGroupId],
+  );
+
   const filteredWatchlist = useMemo(() => {
     const bySymbol = new Map<string, Stock & { unsaved?: boolean }>();
     for (const s of catalogStocks) bySymbol.set(s.symbol.toUpperCase(), s);
     for (const s of sectorStockRows) bySymbol.set(s.symbol.toUpperCase(), s);
     for (const s of watchlistStocks) bySymbol.set(s.symbol.toUpperCase(), s);
 
-    const sourceList: Array<Stock & { unsaved?: boolean }> = activeGroup
+    const sourceList: Array<Stock & { unsaved?: boolean }> = screenerTabActive && screenerResult
+      ? screenerResult.symbols.map((sym) => {
+          const upper = sym.toUpperCase();
+          const found = bySymbol.get(upper);
+          if (found) {
+            return { ...found, is_favorite: Boolean(found.is_favorite) || favoriteStockSymbols.has(upper) };
+          }
+          return {
+            symbol: upper,
+            name: upper,
+            sector: "Unknown",
+            price: 0,
+            change_pct: 0,
+            volume: null,
+            market_cap: null,
+            dividend_yield: null,
+            is_favorite: favoriteStockSymbols.has(upper),
+            data_source: "PSX_LENS",
+          };
+        })
+      : activeGroup
       ? activeGroup.symbols.map((sym) => {
           const upper = sym.toUpperCase();
           const found = bySymbol.get(upper);
@@ -1929,9 +1980,17 @@ export function Market() {
           <button
             type="button"
             className={`tv-wl-group-chip ${activeGroupId === null ? "active" : ""}`}
-            onClick={() => setActiveGroupId(null)}
+            onClick={() => { setActiveGroupId(null); setScreenerTabActive(false); }}
           >
             All Saved
+          </button>
+          <button
+            type="button"
+            className={`tv-wl-group-chip ${screenerTabActive ? "active" : ""}`}
+            onClick={() => { setScreenerTabActive(true); setActiveGroupId(null); }}
+            title="Screener results"
+          >
+            <Filter size={11} /> Screener ({screenerResult?.count ?? 0})
           </button>
           {watchlistGroups.map((grp) => (
             <div key={grp.id} className="tv-wl-group-pill-wrap">
@@ -2292,10 +2351,17 @@ export function Market() {
               );
             })
           )}
+           {screenerTabActive && screenerResult && (
+             <div className="tv-wl-empty" style={{ opacity: 0.85 }}>
+               {screenerResult.summary} · {screenerResult.count} stocks · as of {new Date(screenerResult.updatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit", hour12: false })} PKT
+             </div>
+           )}
            {!loadingWatchlist && filteredWatchlist.length === 0 && (
              <div className="tv-wl-empty">
                {activeGroup && activeGroup.symbols.length === 0
                  ? "No stocks in this group yet — add one"
+                 : screenerTabActive && !screenerResult
+                 ? "No screener result yet — apply a filter on the Screener page."
                  : activeGroup && selectedSector !== "Any Sector"
                  ? (
                      <>
