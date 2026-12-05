@@ -6293,3 +6293,9 @@ body.tv-focus-active .tv-light-main {
 }
 
 
+
+:root[data-theme='dark'] { --bg:#0b1020; --card:#131a2b; --text:#e6e8ef; --muted:#9aa3b2; --border:#24304a; --accent:#2962ff; }
+:root[data-theme='light'] { --bg:#ffffff; --card:#f7f8fa; --text:#1a1d29; --muted:#5f6775; --border:#e3e6ed; --accent:#2962ff; }
+:root { color-scheme: dark; }
+:root[data-theme='light'] { color-scheme: light; }
+select, option { color: var(--text); background: var(--card); }

@@ -10,8 +10,10 @@ import {
   Newspaper,
   PieChart,
   Search,
+  Moon,
   Settings,
   Star,
+  Sun,
   TrendingUp,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -54,6 +56,11 @@ export function Layout() {
   const [globalQuery, setGlobalQuery] = useState("");
   const [globalMatches, setGlobalMatches] = useState<Stock[]>([]);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => (localStorage.getItem("psa_theme") as "light" | "dark") || "dark");
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("psa_theme", theme);
+  }, [theme]);
   const [catalogStocks, setCatalogStocks] = useState<Stock[]>(() => api.getCachedStockCatalog() ?? []);
   const globalSearchRef = useRef<HTMLDivElement | null>(null);
   const globalInputRef = useRef<HTMLInputElement | null>(null);
@@ -335,6 +342,9 @@ export function Layout() {
               <span />
               {statusPillLabel}
             </div>
+            <button className="icon-button tv-light-icon-btn" title="Toggle theme" onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}>
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
             <Link to="/settings" className="icon-button tv-light-icon-btn" title="Settings">
               <Settings size={16} />
             </Link>
