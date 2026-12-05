@@ -26,3 +26,8 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Reference images (moved outside project)
+*.jpeg
+*.jpg
+sector-returns/
