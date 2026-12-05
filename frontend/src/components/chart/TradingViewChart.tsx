@@ -37,6 +37,7 @@ interface TradingViewChartProps {
   bars: PricePoint[];
   indicators: ChartIndicatorsState;
   logScale?: boolean;
+  chartType?: "candles" | "line";
   rsiHeightRatio?: number;
   onPaneHeightChange?: (nextRsiRatio: number) => void;
   onResetLayout?: () => void;
@@ -132,6 +133,7 @@ export function TradingViewChart({
   bars,
   indicators,
   logScale = false,
+  chartType = "candles",
   rsiHeightRatio = DEFAULT_RSI_HEIGHT_RATIO,
   onPaneHeightChange,
   onResetLayout,
@@ -140,6 +142,7 @@ export function TradingViewChart({
   onRemoveMa,
   onToggleIndicator,
 }: TradingViewChartProps) {
+  void chartType;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);

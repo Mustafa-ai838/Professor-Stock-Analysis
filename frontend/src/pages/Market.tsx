@@ -144,6 +144,7 @@ interface PersistedChartSettings {
   indicators?: ChartIndicatorsState;
   timeframe?: string;
   logScale?: boolean;
+  chartType?: "candles" | "line";
   paneHeights?: {
     rsiRatio?: number;
   };
@@ -250,6 +251,7 @@ function loadCachedChartSettings(): {
   indicators: ChartIndicatorsState;
   timeframe: string;
   logScale: boolean;
+  chartType: "candles" | "line";
   rsiHeightRatio: number;
   updatedAt: number;
 } {
@@ -264,8 +266,9 @@ function loadCachedChartSettings(): {
         return {
           indicators: normalizeLoadedIndicators(parsed.indicators, ver, Boolean(parsed.styleV3Applied)),
           timeframe: typeof parsed.timeframe === "string" ? parsed.timeframe : "1D",
-          logScale: Boolean(parsed.logScale),
-          rsiHeightRatio: resolveRsiRatio(parsed),
+           logScale: Boolean(parsed.logScale),
+           chartType: parsed.chartType === "line" ? "line" : "candles",
+           rsiHeightRatio: resolveRsiRatio(parsed),
           updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
         };
       }
@@ -276,8 +279,9 @@ function loadCachedChartSettings(): {
   return {
     indicators: structuredClone(DEFAULT_INDICATORS_STATE),
     timeframe: "1D",
-    logScale: false,
-    rsiHeightRatio: DEFAULT_RSI_HEIGHT_RATIO,
+     logScale: false,
+     chartType: "candles",
+     rsiHeightRatio: DEFAULT_RSI_HEIGHT_RATIO,
     updatedAt: 0,
   };
 }
@@ -359,6 +363,7 @@ export function Market() {
   // TradingView Indicators & Modals state (cached in localStorage & synced with SQLite)
   const [indicators, setIndicators] = useState<ChartIndicatorsState>(initialSettings.indicators);
   const [logScale, setLogScale] = useState<boolean>(initialSettings.logScale);
+  const [chartType, setChartType] = useState<"candles" | "line">(initialSettings.chartType ?? "candles");
   const [rsiHeightRatio, setRsiHeightRatio] = useState<number>(initialSettings.rsiHeightRatio);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
@@ -385,6 +390,8 @@ export function Market() {
   timeframeRef.current = timeframe;
   const logScaleRef = useRef(logScale);
   logScaleRef.current = logScale;
+  const chartTypeRef = useRef(chartType);
+  chartTypeRef.current = chartType;
   const rsiHeightRatioRef = useRef(rsiHeightRatio);
   rsiHeightRatioRef.current = rsiHeightRatio;
   const favoriteSectorsRef = useRef(favoriteSectors);
@@ -403,8 +410,9 @@ export function Market() {
         styleV3Applied: true,
         indicators: nextIndicators,
         timeframe: nextTf,
-        logScale: nextLog,
-        paneHeights: { rsiRatio: nextRatio },
+         logScale: nextLog,
+         chartType: chartTypeRef.current,
+         paneHeights: { rsiRatio: nextRatio },
         rightPanel: rightPanelRef.current,
         focusMode: focusModeRef.current,
         updatedAt: Date.now(),
@@ -1749,6 +1757,15 @@ export function Market() {
                 </button>
               ))}
             </nav>
+            <select
+              value={chartType}
+              onChange={(e) => setChartType(e.target.value as "candles" | "line")}
+              title="Chart type"
+              style={{ marginLeft: 8, padding: "2px 6px", fontSize: 12 }}
+            >
+              <option value="candles">Candles</option>
+              <option value="line">Line</option>
+            </select>
 
             <div className="tv-toolbar-actions">
               <button
@@ -1832,7 +1849,8 @@ export function Market() {
                 timeframe={timeframe}
                 bars={bars}
                 indicators={indicators}
-                logScale={logScale}
+                 logScale={logScale}
+                 chartType={chartType}
                 rsiHeightRatio={rsiHeightRatio}
                 onPaneHeightChange={handlePaneHeightChange}
                 onResetLayout={handleResetLayout}
