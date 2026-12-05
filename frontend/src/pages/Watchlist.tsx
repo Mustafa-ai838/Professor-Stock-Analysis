@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, CloudUpload, Download, FolderPlus, Pencil, Plus, Search, Star, Trash2 } from "lucide-react";
+import { Bell, Check, CloudUpload, Download, FolderPlus, Pencil, Plus, Search, Star, Trash2, X } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import { useAuth } from "../services/auth";
 import { formatSaveErrorReason, notifySaveError, notifySaved, saveWithRetry } from "../services/persistence";
 import type { BatchQuoteItem, PriceAlertItem, Stock, WatchlistGroup } from "../types";
-import { DataFreshness, ErrorState, LoadingState, PageHeading, Panel, StockTable, formatNumber } from "../components/ui";
+import { GroupMembershipMenu } from "../components/GroupMembershipMenu";
+import { DataFreshness, EmptyState, ErrorState, LoadingState, PageHeading, Panel, StockTable, formatNumber } from "../components/ui";
 import { formatTimeHHMM, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
 import { downloadCsv } from "../services/csv";
 import { readLocalRecord, writeLocalRecord } from "../services/localPersistence";
@@ -46,13 +47,18 @@ export function Watchlist() {
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
-  const [catalogStocks, setCatalogStocks] = useState<Stock[]>([]);
+  const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState("");
+  const [groupQuery, setGroupQuery] = useState("");
+  const [groupSuggestions, setGroupSuggestions] = useState<Stock[]>([]);
+  const [catalogStocks, setCatalogStocks] = useState<Stock[]>(() => api.getCachedStockCatalog() ?? []);
   const [localOnly, setLocalOnly] = useState(false);
   const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
   const [alertSymbol, setAlertSymbol] = useState("");
   const [alertCondition, setAlertCondition] = useState<"above" | "below">("above");
   const [alertPrice, setAlertPrice] = useState("");
   const [alertNote, setAlertNote] = useState("");
+  const [deleteGroupConfirm, setDeleteGroupConfirm] = useState<{ id: number; name: string } | null>(null);
 
   const [suggestions, setSuggestions] = useState<Stock[]>([]);
   const [loading, setLoading] = useState(true);
@@ -118,6 +124,7 @@ export function Watchlist() {
       );
       const missingSet = new Set((batch.missing_symbols ?? []).map((s) => s.toUpperCase()));
       setStocks((prev) => mergeStockQuotes(prev, bySym, missingSet, true));
+      setCatalogStocks((prev) => mergeStockQuotes(prev, bySym, missingSet, false));
       setLastUpdated(batch.last_updated ?? new Date().toISOString());
       setFreshnessStatus(batch.freshness_status ?? "DELAYED");
       setDataSource(batch.data_source);
@@ -136,19 +143,29 @@ export function Watchlist() {
     return () => { active = false; };
   }, [query]);
   useEffect(() => {
-    if (selectedGroupId === null) return;
+    if (!groupQuery.trim()) { setGroupSuggestions([]); return; }
+    let active = true;
+    api.stocks(groupQuery.trim())
+      .then((data) => { if (active) setGroupSuggestions(data.items.slice(0, 6)); })
+      .catch(() => { if (active) setGroupSuggestions([]); });
+    return () => { active = false; };
+  }, [groupQuery]);
+  useEffect(() => {
+    if (selectedGroupId === null && groups.length === 0) return;
     let active = true;
     api.stocks("", "", 1000)
       .then((result) => {
         if (active) setCatalogStocks(result.items);
       })
       .catch((cause: Error) => {
-        if (active) setError(`Could not load catalog stocks for this group: ${cause.message}`);
+        if (active && selectedGroupId !== null) {
+          setError(`Could not load catalog stocks for this group: ${cause.message}`);
+        }
       });
     return () => {
       active = false;
     };
-  }, [selectedGroupId]);
+  }, [selectedGroupId, groups.length]);
   const sectors = useMemo(() => {
     const base = Array.from(new Set(stocks.map((stock) => stock.sector))).sort();
     const favSet = new Set(favoriteSectors);
@@ -163,10 +180,23 @@ export function Watchlist() {
   const visibleStocks = useMemo(() => {
     const groupSyms = activeGroup ? new Set(activeGroup.symbols.map((s) => s.toUpperCase())) : null;
     const sourceStocks = activeGroup
-      ? Array.from(groupSyms ?? []).map((symbol) =>
-          stocks.find((stock) => stock.symbol.toUpperCase() === symbol) ??
-          catalogStocks.find((stock) => stock.symbol.toUpperCase() === symbol),
-        ).filter((stock): stock is Stock => Boolean(stock))
+      ? Array.from(groupSyms ?? []).map((symbol) => {
+          const found =
+            stocks.find((stock) => stock.symbol.toUpperCase() === symbol) ??
+            catalogStocks.find((stock) => stock.symbol.toUpperCase() === symbol);
+          if (found) return found;
+          return {
+            symbol,
+            name: symbol,
+            sector: "Unknown",
+            price: 0,
+            change_pct: 0,
+            volume: null,
+            market_cap: null,
+            dividend_yield: null,
+            data_source: "PSX_LENS",
+          } as Stock;
+        })
       : stocks;
     const filtered = sourceStocks.filter((stock) => {
       if (sector !== "All Sectors" && stock.sector !== sector) return false;
@@ -248,9 +278,13 @@ export function Watchlist() {
     }
   }
 
-  async function handleRenameGroup(group: WatchlistGroup) {
-    const name = window.prompt("Rename watchlist group", group.name)?.trim();
-    if (!name || name === group.name) return;
+  async function handleRenameGroup(group: WatchlistGroup, nextNameRaw?: string) {
+    const name = (nextNameRaw ?? editingGroupName).trim();
+    if (!name || name === group.name) {
+      setEditingGroupId(null);
+      setEditingGroupName("");
+      return;
+    }
     try {
       const res = await saveWithRetry(
         `rename watchlist group ${group.id}`,
@@ -259,6 +293,8 @@ export function Watchlist() {
           onSaved: (saved) => {
             setGroups((prev) => prev.map((item) => (item.id === group.id ? saved.item : item)));
             setLocalOnly((value) => value || Boolean(saved.local_only));
+            setEditingGroupId(null);
+            setEditingGroupName("");
           },
         },
       );
@@ -268,9 +304,45 @@ export function Watchlist() {
     }
   }
 
+  async function handleCreateGroupWithStock(name: string, symbol: string) {
+    const clean = name.trim();
+    const upper = symbol.trim().toUpperCase();
+    if (!clean) return;
+    try {
+      const res = await saveWithRetry(
+        `create watchlist group ${clean}`,
+        () => api.createWatchlistGroup(clean, upper ? [upper] : []),
+        {
+          onSaved: (saved) => {
+            setGroups((prev) => [...prev, saved.item]);
+            setLocalOnly((value) => value || Boolean(saved.local_only));
+          },
+        },
+      );
+      setMessage(res.message);
+    } catch (err) {
+      setError(`Save failed: ${formatSaveErrorReason(err)}`);
+    }
+  }
+
   async function handleToggleStockInGroup(group: WatchlistGroup, sym: string) {
     const upper = sym.toUpperCase();
     const inGroup = group.symbols.some((s) => s.toUpperCase() === upper);
+    const preview =
+      groupSuggestions.find((s) => s.symbol.toUpperCase() === upper) ??
+      suggestions.find((s) => s.symbol.toUpperCase() === upper) ??
+      stocksRef.current.find((s) => s.symbol.toUpperCase() === upper);
+    if (!inGroup && preview) {
+      setCatalogStocks((prev) =>
+        prev.some((p) => p.symbol.toUpperCase() === upper) ? prev : [...prev, preview],
+      );
+    } else if (!inGroup && !catalogStocks.some((p) => p.symbol.toUpperCase() === upper)) {
+      void api.stock(upper).then((det) => {
+        setCatalogStocks((prev) =>
+          prev.some((p) => p.symbol.toUpperCase() === upper) ? prev : [...prev, det],
+        );
+      }).catch(() => {});
+    }
     try {
       const res = await saveWithRetry(
         `watchlist group stock ${upper}`,
@@ -510,7 +582,7 @@ export function Watchlist() {
             <div className="add-stock-field">
               <label className="field-control">
                 <Search size={15} />
-                <input placeholder={activeGroup ? `Find a stock for ${activeGroup.name}…` : "Find a stock…"} value={query} onChange={(event) => setQuery(event.target.value)} />
+                <input placeholder={activeGroup ? "Find stock to add..." : "Find a stock…"} value={query} onChange={(event) => setQuery(event.target.value)} />
               </label>
               {query && suggestions.length > 0 && <div className="suggestion-list">{suggestions.map((stock) => <button key={stock.symbol} onClick={() => add(stock.symbol)}><span><b>{stock.symbol}</b><small>{stock.name}</small></span><Plus size={16} /></button>)}</div>}
             </div>
@@ -574,7 +646,7 @@ export function Watchlist() {
             className={`sr-tab-btn ${selectedGroupId === null ? "active" : ""}`}
             onClick={() => setSelectedGroupId(null)}
           >
-            All ({stocks.length})
+            All Saved ({stocks.length})
           </button>
           {groups.map((grp) => (
             <div key={grp.id} className="wl-group-chip-wrap">
@@ -590,17 +662,28 @@ export function Watchlist() {
                 className="wl-group-del-btn"
                 title={`Rename ${grp.name}`}
                 aria-label={`Rename ${grp.name}`}
-                onClick={() => void handleRenameGroup(grp)}
+                onClick={() => {
+                  setEditingGroupId(grp.id);
+                  setEditingGroupName(grp.name);
+                }}
               >
                 <Pencil size={12} />
               </button>
               <button
                 type="button"
                 className="wl-group-del-btn"
-                title={`Delete ${grp.name}`}
-                onClick={() => void handleDeleteGroup(grp.id)}
+                title={deleteGroupConfirm?.id === grp.id ? `Confirm delete ${grp.name}` : `Delete ${grp.name}`}
+                aria-label={deleteGroupConfirm?.id === grp.id ? `Confirm delete ${grp.name}` : `Delete ${grp.name}`}
+                onClick={() => {
+                  if (deleteGroupConfirm?.id === grp.id) {
+                    void handleDeleteGroup(grp.id);
+                    setDeleteGroupConfirm(null);
+                  } else {
+                    setDeleteGroupConfirm({ id: grp.id, name: grp.name });
+                  }
+                }}
               >
-                ×
+                {deleteGroupConfirm?.id === grp.id ? <Trash2 size={13} color="#dc2626" /> : <X size={13} />}
               </button>
             </div>
           ))}
@@ -623,24 +706,123 @@ export function Watchlist() {
           </div>
         </div>
 
+        {editingGroupId !== null && (
+          <div className="wl-group-rename-row">
+            <input
+              type="text"
+              placeholder="Rename group..."
+              aria-label="Rename group"
+              value={editingGroupName}
+              onChange={(e) => setEditingGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const grp = groups.find((g) => g.id === editingGroupId);
+                  if (grp) void handleRenameGroup(grp, editingGroupName);
+                } else if (e.key === "Escape") {
+                  setEditingGroupId(null);
+                  setEditingGroupName("");
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                const grp = groups.find((g) => g.id === editingGroupId);
+                if (grp) void handleRenameGroup(grp, editingGroupName);
+              }}
+            >
+              <Check size={13} /> Save
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Cancel rename"
+              onClick={() => {
+                setEditingGroupId(null);
+                setEditingGroupName("");
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {activeGroup && (
+          <div className="wl-group-inline-add">
+            <div className="add-stock-field wl-group-search-box">
+              <label className="field-control">
+                <Search size={14} />
+                <input
+                  type="text"
+                  placeholder="Find stock to add..."
+                  value={groupQuery}
+                  onChange={(e) => setGroupQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const sym = groupSuggestions[0]?.symbol ?? groupQuery.trim().toUpperCase();
+                      if (sym && !activeGroup.symbols.some((s) => s.toUpperCase() === sym.toUpperCase())) {
+                        void handleToggleStockInGroup(activeGroup, sym).then(() => {
+                          setGroupQuery("");
+                          setGroupSuggestions([]);
+                        });
+                      }
+                    } else if (e.key === "Escape") {
+                      setGroupQuery("");
+                      setGroupSuggestions([]);
+                    }
+                  }}
+                />
+              </label>
+              {groupQuery.trim() && groupSuggestions.length > 0 && (
+                <div className="suggestion-list">
+                  {groupSuggestions.map((stk) => (
+                    <button
+                      key={stk.symbol}
+                      type="button"
+                      onClick={() => {
+                        if (!activeGroup.symbols.some((s) => s.toUpperCase() === stk.symbol.toUpperCase())) {
+                          void handleToggleStockInGroup(activeGroup, stk.symbol).then(() => {
+                            setGroupQuery("");
+                            setGroupSuggestions([]);
+                          });
+                        } else {
+                          setMessage(`${stk.symbol} is already in ${activeGroup.name}.`);
+                          setGroupQuery("");
+                          setGroupSuggestions([]);
+                        }
+                      }}
+                    >
+                      <span><b>{stk.symbol}</b><small>{stk.name}</small></span>
+                      <Plus size={15} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <span className="helper-text">
+              Adding directly to <b>{activeGroup.name}</b>
+            </span>
+          </div>
+        )}
+
         {loading ? <LoadingState label="Loading saved watchlist…" /> :
+          activeGroup && visibleStocks.length === 0 ? (
+            <EmptyState
+              message={
+                activeGroup.symbols.length === 0
+                  ? "No stocks in this group yet — add one"
+                  : "No stocks match the active filter in this group."
+              }
+            />
+          ) : (
           <StockTable
             stocks={visibleStocks}
             action={(stock) => (
               <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                {activeGroup ? (
-                  <button
-                    type="button"
-                    className="icon-button danger-action"
-                    title={`Remove ${stock.symbol} from ${activeGroup.name}`}
-                    aria-label={`Remove ${stock.symbol} from ${activeGroup.name}`}
-                    onClick={() => void handleToggleStockInGroup(activeGroup, stock.symbol)}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                ) : (
-                  <>
-                {unsavedSymbols.has(stock.symbol.toUpperCase()) && (
+                {unsavedSymbols.has(stock.symbol.toUpperCase()) && !activeGroup && (
                   <button
                     type="button"
                     className="icon-button"
@@ -651,45 +833,43 @@ export function Watchlist() {
                     <CloudUpload size={15} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="icon-button"
-                  title={stock.is_favorite ? `Unstar ${stock.symbol}` : `Star ${stock.symbol}`}
-                  aria-label={`Star ${stock.symbol}`}
-                  onClick={() => void toggleStockStar(stock.symbol, Boolean(stock.is_favorite))}
-                >
-                  <Star size={14} fill={stock.is_favorite ? "#eab308" : "none"} color={stock.is_favorite ? "#eab308" : "currentColor"} />
-                </button>
-                {groups.length > 0 && (
-                  <select
-                    aria-label={`Assign ${stock.symbol} to group`}
-                    value=""
-                    onChange={(e) => {
-                      const gid = Number(e.target.value);
-                      const grp = groups.find((g) => g.id === gid);
-                      if (grp) void handleToggleStockInGroup(grp, stock.symbol);
-                    }}
-                    className="wl-assign-select"
+                {!activeGroup && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={stock.is_favorite ? `Unstar ${stock.symbol}` : `Star ${stock.symbol}`}
+                    aria-label={`Star ${stock.symbol}`}
+                    onClick={() => void toggleStockStar(stock.symbol, Boolean(stock.is_favorite))}
                   >
-                    <option value="">+ Group</option>
-                    {groups.map((grp) => {
-                      const inGrp = grp.symbols.some((s) => s.toUpperCase() === stock.symbol.toUpperCase());
-                      return (
-                        <option key={grp.id} value={grp.id}>
-                          {inGrp ? `✓ ${grp.name}` : grp.name}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    <Star size={14} fill={stock.is_favorite ? "#eab308" : "none"} color={stock.is_favorite ? "#eab308" : "currentColor"} />
+                  </button>
                 )}
-                <button className="icon-button danger-action" title={`Remove ${stock.symbol}`} aria-label={`Remove ${stock.symbol}`} onClick={() => remove(stock.symbol)}>
-                  <Trash2 size={15} />
-                </button>
-                  </>
+                <GroupMembershipMenu
+                  symbol={stock.symbol}
+                  groups={groups}
+                  activeGroup={activeGroup}
+                  onToggleGroupStock={handleToggleStockInGroup}
+                  onCreateGroupWithStock={handleCreateGroupWithStock}
+                />
+                {activeGroup ? (
+                  <button
+                    type="button"
+                    className="icon-button danger-action"
+                    title="Remove from this group"
+                    aria-label={`Remove ${stock.symbol} from this group`}
+                    onClick={() => void handleToggleStockInGroup(activeGroup, stock.symbol)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                ) : (
+                  <button className="icon-button danger-action" title={`Remove ${stock.symbol}`} aria-label={`Remove ${stock.symbol}`} onClick={() => remove(stock.symbol)}>
+                    <Trash2 size={15} />
+                  </button>
                 )}
               </div>
             )}
           />
+          )
         }
       </Panel>
 

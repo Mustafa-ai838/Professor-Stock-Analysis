@@ -55,3 +55,26 @@ Verified on LIVE `https://professor-stock-analysis.vercel.app` with local laptop
 - **Part 3 (Manual CMD Command reusing shared logic)**: **DONE** — Added `backend/scripts/update_history.py` delegating directly to `app.services.eod_history` (refactored `backfill_sector_history.py` to delegate to the same module). Verified two consecutive CMD runs against local SQLite (`history_last_date before: 2026-11-13` -> `history_last_date after: 2026-12-04`, `Stocks updated: 252`, `KSE-100 updated: yes`, `Rows inserted: 755`, `Errors: none`; 2nd run: `Rows inserted: 0`, idempotent). Live Neon Postgres CLI execution requires owner pasting `DATABASE_URL` locally into `.env.local` (kept gitignored and never printed).
 - **Part 4 (Rolling Calendar Display Window Without Deleting History)**: **DONE** — `_build_yearly_periods`, `_build_half_yearly_periods`, and `_build_quarterly_periods` now anchor to today's PKT calendar date (`reference_date`), rolling forward automatically (`2017–2026*` -> `2018–2027*`, `H1 2022–Jul-Dec 2026*` -> `H2 2022–Jan 2027*`, `Q1 2025–Q4 2026*` -> `Q2 2025–Q1 2027*`) with `*` strictly on the unfinished period while preserving all historical rows in DB (`55,073` rows for `2017` verified intact after `2027-01-02` simulation).
 - **Verification**: All `44` backend unit tests (`unittest discover -s backend/tests`) and frontend production build (`npm run build --prefix frontend`, `2.61s`) pass cleanly; zero secrets or `DATABASE_URL` strings present in tracked files or outputs.
+
+## Chart TradingView Styling, Pane Height Persistence & Watchlist Groups (2026-12-05, uncommitted local workspace)
+
+- **Chart TradingView Styling & Log Scale**: **DONE & TESTED** (Desktop `1440x900` & Mobile `390x844` headless Chrome CDP against local dev app + Vite `4.42s` build):
+  - OHLC bar renders as one compact line (`11px`, `font-weight: 400`, muted grey `#787b86` labels, coloured O/H/L/C numbers and change %).
+  - Indicator legend rows render compact single rows (`11px`, `font-weight: 400`, muted grey labels, coloured values) with eye/gear/X tool icons hidden by default (`opacity: 0`) and revealed on hover (`opacity: 1`).
+  - Candlesticks use 1px wicks and 1px body borders in existing `#089981` / `#f23645` colours; vertical grid lines removed, horizontal grid faint (`rgba(19, 23, 34, 0.035)`).
+  - Time axis displays short month names (`Sep`, `Oct`, `Nov`, `Dec`) at month starts and suppresses day numbers unless zoomed in closely (`<= 40` daily / `<= 60` intraday bars).
+  - Bollinger Bands default to `1px` lines, `6%` cloud fill opacity, and coloured price-axis tags (Upper, Basis, Lower alongside Last price); Volume bars set to `30%` semi-transparent compact bottom margin; RSI pane line `1px`, `5%` light band fill, `60/40` bands preserved.
+  - Added `Log scale` toggle (default `false`) in Chart Settings modal, verified toggling and persistence via `PUT /api/preferences`.
+- **Bug 1 — Persistent RSI Pane Height & Reset Layout**: **DONE & TESTED**:
+  - Default RSI pane height increased from `15%` to `28%` (`28.1%` measured: `h0=573px`, `h1=224px` at `1440x900`).
+  - Dragging the pane separator upward on `1H` (`28.1%` -> `43.2%`, `h1=344px`) persisted across timeframe switches (`1D`, `1W`, `4H`), stock switch (`FCCL` -> `OGDC`), and full page reload (`43.2%` preserved; `60/40` RSI bands preserved).
+  - Clicking `Reset layout` restored default RSI pane height (`28.1%`, `h1=224px`) and persisted via `PUT /api/preferences`.
+- **Bug 2 — Watchlist Groups Add / Remove / Persistence**: **DONE & TESTED** (both `/chart` Watchlist drawer and `/watchlist` page on Desktop `1440x900` & Mobile `390x844`):
+  - Group tabs filter strictly to group members (benchmark `KSE-100` row excluded from custom groups) and render `"No stocks in this group yet — add one"` when empty.
+  - Group `"Find stock to add..."` search box adds directly to the active group; row `"Add to group..."` checkbox menu toggles multi-group membership on every row in `All Saved` and any group; `"Remove from this group"` removes from the group only (`All Saved` untouched).
+  - Group tab counters (`PPOO (0)` -> `(1)` -> `(3)` -> `(2)`), inline group rename (`PPOO` -> `PPOO2`, plus `409` conflict guard on duplicate rename in `routes.py`), and group deletion (`All Saved` stocks retained) verified across page reload and mobile viewport (`fitsViewport: true`).
+- **Automated Test & Build Checks After Final Edit**:
+  - `npm run build --prefix frontend`: **PASS** (`tsc -b && vite build`, `4.42s`).
+  - `python -m unittest discover -s tests -v` (from `backend/`): **PASS** (`45/45` tests `OK`, including `test_chart_pane_heights_log_scale_and_watchlist_group_isolation`).
+- **Not Done (Blocked / Not Requested Yet)**:
+  - Live Vercel production redeploy & post-redeploy check not performed yet because commit/push is held pending user approval (`"Commit only when I say"`).

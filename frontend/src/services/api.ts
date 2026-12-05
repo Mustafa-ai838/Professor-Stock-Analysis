@@ -426,6 +426,7 @@ export const api = {
     favorite_stocks?: string[];
     sector_returns_settings?: Record<string, unknown>;
     app_settings?: Record<string, unknown>;
+    screener_results?: string;
   }) =>
     request<UserPreferencesPayload>("/preferences", { method: "PUT", body: JSON.stringify(payload) }),
   favorites: () =>

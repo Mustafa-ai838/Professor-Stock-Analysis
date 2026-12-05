@@ -97,6 +97,7 @@ def get_or_create_preference(db: Session, user_id: int) -> UserPreference:
                 **DEFAULT_APP_SETTINGS,
                 "lastViewedSymbol": market_data_config.default_chart_symbol,
             }),
+            screener_results_json=None,
             settings_version=CURRENT_SETTINGS_VERSION,
             watchlist_seeded=False,
             updated_at=utc_now(),
@@ -163,6 +164,7 @@ def build_migrated_preference_payload(pref: UserPreference, db_favorite_stocks: 
         "favorite_stocks": merged_stocks,
         "sector_returns_settings": sector_returns,
         "app_settings": app_settings,
+        "screener_results": safe_json_loads(getattr(pref, "screener_results_json", None), None),
         "watchlist_seeded": bool(getattr(pref, "watchlist_seeded", False)),
         "updated_at": pref.updated_at.isoformat() if getattr(pref, "updated_at", None) else None,
     }
@@ -210,6 +212,8 @@ def ensure_schema_columns(db: Session) -> None:
             add_col("user_preferences", "sector_returns_json TEXT NOT NULL DEFAULT '{\"kingsOnly\": true, \"topN\": \"all\"}'")
         if "app_settings_json" not in pref_cols:
             add_col("user_preferences", "app_settings_json TEXT NOT NULL DEFAULT '{\"settingsVersion\": 2, \"openChartWith\": \"kse100\", \"lastViewedSymbol\": \"KSE100\", \"lastSector\": \"Any Sector\"}'")
+        if "screener_results_json" not in pref_cols:
+            add_col("user_preferences", "screener_results_json TEXT NULL")
         if "settings_version" not in pref_cols:
             add_col("user_preferences", "settings_version INTEGER NOT NULL DEFAULT 2")
         if "watchlist_seeded" not in pref_cols:

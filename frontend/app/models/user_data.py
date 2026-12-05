@@ -100,6 +100,7 @@ class UserPreference(Base):
     favorite_stocks_json: Mapped[str] = mapped_column(Text, default="[]")
     sector_returns_json: Mapped[str] = mapped_column(Text, default='{"kingsOnly": true, "topN": "all"}')
     app_settings_json: Mapped[str] = mapped_column(Text, default='{"settingsVersion": 2, "openChartWith": "kse100", "lastViewedSymbol": "KSE100", "lastSector": "Any Sector"}')
+    screener_results_json: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
     settings_version: Mapped[int] = mapped_column(Integer, default=2)
     watchlist_seeded: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

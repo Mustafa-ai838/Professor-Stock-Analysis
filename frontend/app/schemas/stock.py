@@ -19,6 +19,7 @@ class PreferenceInput(BaseModel):
     favorite_stocks: list[str] | None = None
     sector_returns_settings: dict | None = None
     app_settings: dict | None = None
+    screener_results: str | None = None
 
 
 class WatchlistGroupCreate(BaseModel):

@@ -1,12 +1,13 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Bell, BellRing, ChevronDown, Focus, FolderPlus, Info, Layers3, NotebookPen, Plus, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { Bell, BellRing, Check, ChevronDown, Focus, FolderPlus, Info, Layers3, NotebookPen, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { ApiError, api } from "../services/api";
 import { useAuth } from "../services/auth";
 import {
   DEFAULT_CHART_NAME,
   DEFAULT_CHART_SYMBOL,
   DEFAULT_OPEN_CHART_WITH,
+  DEFAULT_RSI_HEIGHT_RATIO,
   SETTINGS_VERSION,
   formatChartDisplaySymbol,
   isKse100Symbol,
@@ -14,6 +15,7 @@ import {
 } from "../config/chartConfig";
 import { formatSaveErrorReason, saveWithRetry, scopedCacheKey, writeCachedJson } from "../services/persistence";
 import type { BatchQuoteItem, HistoryResponse, PricePoint, Stock, StockDetail, WatchlistGroup } from "../types";
+import { GroupMembershipMenu } from "../components/GroupMembershipMenu";
 import { formatDataUnavailableLabel, formatMarketClosedLabel, formatNumber, LoadingState } from "../components/ui";
 import { matchesSectorFilter } from "../config/sectorMapping";
 import { formatTimeHHMM, hasNoQuoteData, mergeStockQuotes, useMarketSchedule, usePolling } from "../hooks/usePolling";
@@ -95,6 +97,8 @@ function getFirstActiveSettingsTarget(ind: ChartIndicatorsState): SettingsTarget
   return null;
 }
 
+void getFirstActiveSettingsTarget;
+
 const CHART_SETTINGS_STORAGE_KEY = "psa_chart_settings";
 const CHART_SETTINGS_USER_PREFIX = "psa_chart_settings_v1:";
 
@@ -136,8 +140,14 @@ function loadCachedFavoriteSectors(): string[] {
 
 interface PersistedChartSettings {
   settingsVersion?: number;
+  styleV3Applied?: boolean;
   indicators?: ChartIndicatorsState;
   timeframe?: string;
+  logScale?: boolean;
+  paneHeights?: {
+    rsiRatio?: number;
+  };
+  rsiHeightRatio?: number;
   favoriteSectors?: string[];
   lastSector?: string;
   openChartWith?: OpenChartWithOption;
@@ -176,7 +186,11 @@ function loadCachedAppPrefs(): { openChartWith: OpenChartWithOption; lastViewedS
   };
 }
 
-function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIndicatorsState {
+function normalizeLoadedIndicators(
+  raw?: Partial<ChartIndicatorsState>,
+  sourceVersion = 2,
+  styleV3Applied = false,
+): ChartIndicatorsState {
   if (!raw) return structuredClone(DEFAULT_INDICATORS_STATE);
   const ind: ChartIndicatorsState = {
     ...DEFAULT_INDICATORS_STATE,
@@ -193,6 +207,17 @@ function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIn
     if (ind.rsi.upperColor === "#f23645") {
       ind.rsi.upperColor = "#089981";
     }
+  }
+  // One-time v3 refinement upgrade (thin 1px lines, lighter BB/Volume opacity while preserving 60/40 bands)
+  if (!styleV3Applied && sourceVersion < 3) {
+    ind.rsi.lineWidth = 1;
+    if ((ind.rsi.fillOpacity ?? 0.06) > 0.08) ind.rsi.fillOpacity = 0.05;
+    ind.bollinger.lineWidth = 1;
+    ind.bollinger.basisLineWidth = 1;
+    ind.bollinger.upperLineWidth = 1;
+    ind.bollinger.lowerLineWidth = 1;
+    if ((ind.bollinger.fillOpacity ?? 0.08) >= 0.08) ind.bollinger.fillOpacity = 0.06;
+    if ((ind.volume.opacity ?? 0.6) >= 0.55) ind.volume.opacity = 0.3;
   }
   if (!ind.rsi.upperLineStyle) ind.rsi.upperLineStyle = "dashed";
   if (!ind.rsi.lowerLineStyle) ind.rsi.lowerLineStyle = "dashed";
@@ -213,17 +238,34 @@ function normalizeLoadedIndicators(raw?: Partial<ChartIndicatorsState>): ChartIn
   return ind;
 }
 
-function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timeframe: string; updatedAt: number } {
+function resolveRsiRatio(parsed: PersistedChartSettings | null | undefined): number {
+  const raw = parsed?.paneHeights?.rsiRatio ?? parsed?.rsiHeightRatio;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.max(0.12, Math.min(0.75, raw));
+  }
+  return DEFAULT_RSI_HEIGHT_RATIO;
+}
+
+function loadCachedChartSettings(): {
+  indicators: ChartIndicatorsState;
+  timeframe: string;
+  logScale: boolean;
+  rsiHeightRatio: number;
+  updatedAt: number;
+} {
   try {
     const raw =
       localStorage.getItem(chartSettingsStorageKey()) ??
       localStorage.getItem(CHART_SETTINGS_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(raw) as PersistedChartSettings;
       if (parsed && typeof parsed === "object") {
+        const ver = typeof parsed.settingsVersion === "number" ? parsed.settingsVersion : 1;
         return {
-          indicators: normalizeLoadedIndicators(parsed.indicators),
+          indicators: normalizeLoadedIndicators(parsed.indicators, ver, Boolean(parsed.styleV3Applied)),
           timeframe: typeof parsed.timeframe === "string" ? parsed.timeframe : "1D",
+          logScale: Boolean(parsed.logScale),
+          rsiHeightRatio: resolveRsiRatio(parsed),
           updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
         };
       }
@@ -234,6 +276,8 @@ function loadCachedChartSettings(): { indicators: ChartIndicatorsState; timefram
   return {
     indicators: structuredClone(DEFAULT_INDICATORS_STATE),
     timeframe: "1D",
+    logScale: false,
+    rsiHeightRatio: DEFAULT_RSI_HEIGHT_RATIO,
     updatedAt: 0,
   };
 }
@@ -284,6 +328,9 @@ export function Market() {
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
   const [showGroupCreate, setShowGroupCreate] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState("");
+  const [catalogStocks, setCatalogStocks] = useState<Stock[]>(() => api.getCachedStockCatalog() ?? []);
   const watchlistLoadSeqRef = useRef(0);
   const pendingAddSymbolsRef = useRef<Set<string>>(new Set());
   const { token } = useAuth();
@@ -301,6 +348,7 @@ export function Market() {
   const [addSuggestions, setAddSuggestions] = useState<Stock[]>([]);
   const [addingBusy, setAddingBusy] = useState(false);
   const [wlNotice, setWlNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [deleteGroupConfirm, setDeleteGroupConfirm] = useState<{ id: number; name: string } | null>(null);
   const [lastListUpdated, setLastListUpdated] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [listRefreshError, setListRefreshError] = useState<string | null>(null);
@@ -309,6 +357,8 @@ export function Market() {
 
   // TradingView Indicators & Modals state (cached in localStorage & synced with SQLite)
   const [indicators, setIndicators] = useState<ChartIndicatorsState>(initialSettings.indicators);
+  const [logScale, setLogScale] = useState<boolean>(initialSettings.logScale);
+  const [rsiHeightRatio, setRsiHeightRatio] = useState<number>(initialSettings.rsiHeightRatio);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
   type RightPanel = "watchlist" | "sectors" | "alerts" | "notifications" | "info" | "notes";
@@ -332,15 +382,28 @@ export function Market() {
   indicatorsRef.current = indicators;
   const timeframeRef = useRef(timeframe);
   timeframeRef.current = timeframe;
+  const logScaleRef = useRef(logScale);
+  logScaleRef.current = logScale;
+  const rsiHeightRatioRef = useRef(rsiHeightRatio);
+  rsiHeightRatioRef.current = rsiHeightRatio;
   const favoriteSectorsRef = useRef(favoriteSectors);
   favoriteSectorsRef.current = favoriteSectors;
 
   const persistChartVisualSettings = useCallback(
-    (nextIndicators: ChartIndicatorsState, nextTf: string) => {
+    (
+      nextIndicators: ChartIndicatorsState,
+      nextTf: string,
+      opts?: { logScale?: boolean; rsiHeightRatio?: number },
+    ) => {
+      const nextLog = opts?.logScale ?? logScaleRef.current;
+      const nextRatio = opts?.rsiHeightRatio ?? rsiHeightRatioRef.current;
       const payload: PersistedChartSettings = {
         settingsVersion: SETTINGS_VERSION,
+        styleV3Applied: true,
         indicators: nextIndicators,
         timeframe: nextTf,
+        logScale: nextLog,
+        paneHeights: { rsiRatio: nextRatio },
         rightPanel: rightPanelRef.current,
         focusMode: focusModeRef.current,
         updatedAt: Date.now(),
@@ -443,13 +506,24 @@ export function Market() {
           try {
             const parsed = JSON.parse(res.chart_settings) as PersistedChartSettings;
             if (parsed && typeof parsed === "object") {
+              const parsedVer = typeof parsed.settingsVersion === "number" ? parsed.settingsVersion : 1;
               if (parsed.indicators) {
                 setIndicators((prev) =>
-                  normalizeLoadedIndicators({
-                    ...prev,
-                    ...parsed.indicators,
-                  }),
+                  normalizeLoadedIndicators(
+                    {
+                      ...prev,
+                      ...parsed.indicators,
+                    },
+                    parsedVer,
+                    Boolean(parsed.styleV3Applied),
+                  ),
                 );
+              }
+              if (typeof parsed.logScale === "boolean") {
+                setLogScale(parsed.logScale);
+              }
+              if (parsed.paneHeights?.rsiRatio !== undefined || parsed.rsiHeightRatio !== undefined) {
+                setRsiHeightRatio(resolveRsiRatio(parsed));
               }
               if (typeof parsed.timeframe === "string") {
                 const targetSym =
@@ -573,6 +647,7 @@ export function Market() {
       if (kseRes) missingSet.delete(DEFAULT_CHART_SYMBOL);
 
       setWatchlistStocks((prev) => mergeStockQuotes(prev, bySymbol, missingSet, true));
+      setCatalogStocks((prev) => mergeStockQuotes(prev, bySymbol, missingSet, false));
 
       const symUpper = selectedSymbol.toUpperCase();
       const selectedQuote = bySymbol.get(symUpper);
@@ -910,6 +985,8 @@ export function Market() {
     lastViewedSymbolRef.current = upper;
     setSearchParams({ symbol: upper }, { replace: true });
     persistAppSettingPatch({ lastViewedSymbol: upper }, "chart lastViewedSymbol");
+    // Persist current chart visual settings (incl. RSI pane height) on every stock change
+    persistChartVisualSettings(indicators, timeframe, { rsiHeightRatio });
   };
 
   const handleSelectSector = useCallback(
@@ -1095,6 +1172,32 @@ export function Market() {
     [watchlistGroups, activeGroupId],
   );
 
+  // Ensure stocks assigned to any Watchlist Group always have quote data even if not in All Saved
+  useEffect(() => {
+    if (watchlistGroups.length === 0) return;
+    const known = new Set<string>([
+      ...watchlistStocks.map((s) => s.symbol.toUpperCase()),
+      ...catalogStocks.map((s) => s.symbol.toUpperCase()),
+      ...sectorStockRows.map((s) => s.symbol.toUpperCase()),
+    ]);
+    const hasMissingGroupSym = watchlistGroups.some((grp) =>
+      grp.symbols.some((s) => !known.has(s.toUpperCase())),
+    );
+    if (!hasMissingGroupSym) return;
+    let active = true;
+    api
+      .stocks("", "", 1000)
+      .then((res) => {
+        if (active && Array.isArray(res.items)) {
+          setCatalogStocks(res.items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [watchlistGroups, watchlistStocks, catalogStocks, sectorStockRows]);
+
   const favoritesCount = useMemo(
     () => watchlistStocks.filter((stk) => Boolean(stk.is_favorite)).length,
     [watchlistStocks],
@@ -1111,34 +1214,191 @@ export function Market() {
     return counts;
   }, [watchlistStocks]);
 
-  // Filter strictly inside saved Watchlist / Group; Favourites always sort ON TOP
+  // Filter Watchlist / active Group; resolve group stocks cleanly from saved or catalog rows; Favourites on top
   const filteredWatchlist = useMemo(() => {
-    const groupSymSet = activeGroup ? new Set(activeGroup.symbols.map((s) => s.toUpperCase())) : null;
-    const matching = watchlistStocks.filter((stk) => {
-      if (groupSymSet && !groupSymSet.has(stk.symbol.toUpperCase())) return false;
+    const bySymbol = new Map<string, Stock & { unsaved?: boolean }>();
+    for (const s of catalogStocks) bySymbol.set(s.symbol.toUpperCase(), s);
+    for (const s of sectorStockRows) bySymbol.set(s.symbol.toUpperCase(), s);
+    for (const s of watchlistStocks) bySymbol.set(s.symbol.toUpperCase(), s);
+
+    const sourceList: Array<Stock & { unsaved?: boolean }> = activeGroup
+      ? activeGroup.symbols.map((sym) => {
+          const upper = sym.toUpperCase();
+          const found = bySymbol.get(upper);
+          if (found) {
+            return {
+              ...found,
+              is_favorite: Boolean(found.is_favorite) || favoriteStockSymbols.has(upper),
+            };
+          }
+          return {
+            symbol: upper,
+            name: upper,
+            sector: "Unknown",
+            price: 0,
+            change_pct: 0,
+            volume: null,
+            market_cap: null,
+            dividend_yield: null,
+            is_favorite: favoriteStockSymbols.has(upper),
+            data_source: "PSX_LENS",
+          };
+        })
+      : watchlistStocks;
+
+    const matching = sourceList.filter((stk) => {
       if (showFavoritesOnly && !stk.is_favorite) return false;
       return matchesWatchlistSector(stk.sector, selectedSector);
     });
     return [...matching].sort((a, b) => Number(Boolean(b.is_favorite)) - Number(Boolean(a.is_favorite)));
-  }, [watchlistStocks, selectedSector, showFavoritesOnly, activeGroup]);
+  }, [watchlistStocks, catalogStocks, sectorStockRows, favoriteStockSymbols, selectedSector, showFavoritesOnly, activeGroup]);
+
+  function cacheSymbolSnapshot(stk: Stock | undefined) {
+    if (!stk || !stk.symbol) return;
+    const upper = stk.symbol.toUpperCase();
+    setCatalogStocks((prev) => {
+      if (prev.some((p) => p.symbol.toUpperCase() === upper)) return prev;
+      return [...prev, stk];
+    });
+  }
+
+  async function handleToggleStockInGroup(group: WatchlistGroup, symbolToToggle: string) {
+    const normalized = symbolToToggle.trim().toUpperCase();
+    if (!normalized) return;
+    const inGroup = group.symbols.some((s) => s.toUpperCase() === normalized);
+    const preview =
+      addSuggestions.find((s) => s.symbol.toUpperCase() === normalized) ??
+      sectorStockRows.find((s) => s.symbol.toUpperCase() === normalized) ??
+      catalogStocks.find((s) => s.symbol.toUpperCase() === normalized);
+    if (!inGroup) {
+      if (preview) {
+        cacheSymbolSnapshot(preview);
+      } else if (!watchlistStocksRef.current.some((s) => s.symbol.toUpperCase() === normalized)) {
+        void api.stock(normalized).then((det) => cacheSymbolSnapshot(det)).catch(() => {});
+      }
+    }
+    try {
+      const res = await saveWithRetry(
+        `watchlist group stock ${normalized}`,
+        () =>
+          inGroup
+            ? api.removeStockFromWatchlistGroup(group.id, normalized)
+            : api.addStockToWatchlistGroup(group.id, normalized),
+        {
+          onSaved: (saved) => {
+            setWatchlistGroups((prev) => prev.map((g) => (g.id === group.id ? saved.item : g)));
+          },
+        },
+      );
+      setWlNotice({ kind: "success", text: res.message });
+    } catch (err) {
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
+    }
+  }
+
+  async function handleAddStockToActiveGroup(group: WatchlistGroup, symbolToAdd: string) {
+    const normalized = symbolToAdd.trim().toUpperCase();
+    if (!normalized) return;
+    if (group.symbols.some((s) => s.toUpperCase() === normalized)) {
+      setWlNotice({ kind: "success", text: `${normalized} is already in ${group.name}.` });
+      setAddQuery("");
+      setAddSuggestions([]);
+      return;
+    }
+    setAddingBusy(true);
+    try {
+      await handleToggleStockInGroup(group, normalized);
+      setAddQuery("");
+      setAddSuggestions([]);
+    } finally {
+      setAddingBusy(false);
+    }
+  }
 
   async function handleCreateGroup() {
     const clean = newGroupName.trim();
     if (!clean) return;
     try {
-      const initialSyms = !isKse100Symbol(selectedSymbol) ? [selectedSymbol] : [];
-      await saveWithRetry(
+      const res = await saveWithRetry(
         `create watchlist group ${clean}`,
-        () => api.createWatchlistGroup(clean, initialSyms),
+        () => api.createWatchlistGroup(clean, []),
         {
-          onSaved: (res) => {
-            setWatchlistGroups((prev) => [...prev, res.item]);
-            setActiveGroupId(res.item.id);
+          onSaved: (saved) => {
+            setWatchlistGroups((prev) => [...prev, saved.item]);
+            setActiveGroupId(saved.item.id);
             setNewGroupName("");
             setShowGroupCreate(false);
           },
         },
       );
+      setWlNotice({ kind: "success", text: res.message });
+    } catch (err) {
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
+    }
+  }
+
+  async function handleCreateGroupWithStock(name: string, symbolToAdd: string) {
+    const clean = name.trim();
+    const normalized = symbolToAdd.trim().toUpperCase();
+    if (!clean) return;
+    try {
+      const res = await saveWithRetry(
+        `create watchlist group ${clean}`,
+        () => api.createWatchlistGroup(clean, normalized ? [normalized] : []),
+        {
+          onSaved: (saved) => {
+            setWatchlistGroups((prev) => [...prev, saved.item]);
+          },
+        },
+      );
+      setWlNotice({ kind: "success", text: res.message });
+    } catch (err) {
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
+    }
+  }
+
+  async function handleRenameGroup(group: WatchlistGroup, nextNameRaw: string) {
+    const nextName = nextNameRaw.trim();
+    if (!nextName || nextName === group.name) {
+      setEditingGroupId(null);
+      setEditingGroupName("");
+      return;
+    }
+    try {
+      const res = await saveWithRetry(
+        `rename watchlist group ${group.id}`,
+        () => api.updateWatchlistGroup(group.id, { name: nextName }),
+        {
+          onSaved: (saved) => {
+            setWatchlistGroups((prev) => prev.map((g) => (g.id === group.id ? saved.item : g)));
+            setEditingGroupId(null);
+            setEditingGroupName("");
+          },
+        },
+      );
+      setWlNotice({ kind: "success", text: res.message });
+    } catch (err) {
+      setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
+    }
+  }
+
+  async function handleDeleteGroup(group: WatchlistGroup) {
+    try {
+      const res = await saveWithRetry(
+        `delete watchlist group ${group.id}`,
+        () => api.deleteWatchlistGroup(group.id),
+        {
+          onSaved: () => {
+            setWatchlistGroups((prev) => prev.filter((g) => g.id !== group.id));
+            if (activeGroupId === group.id) setActiveGroupId(null);
+            if (editingGroupId === group.id) {
+              setEditingGroupId(null);
+              setEditingGroupName("");
+            }
+          },
+        },
+      );
+      setWlNotice({ kind: "success", text: res.message });
     } catch (err) {
       setWlNotice({ kind: "error", text: `Save failed: ${formatSaveErrorReason(err)}` });
     }
@@ -1249,7 +1509,7 @@ export function Market() {
 
   const handleSelectTimeframe = (tf: string) => {
     setTimeframe(tf);
-    persistChartVisualSettings(indicators, tf);
+    persistChartVisualSettings(indicators, tf, { rsiHeightRatio });
   };
 
   const handleUpdateIndicators = (next: ChartIndicatorsState) => {
@@ -1258,13 +1518,33 @@ export function Market() {
   };
 
   const handleOpenGlobalSettings = () => {
-    const first = getFirstActiveSettingsTarget(indicators);
-    if (first) {
-      setSettingsTarget(first);
-    } else {
-      setShowIndicatorsMenu(true);
-    }
+    setSettingsTarget({ kind: "chart" });
   };
+
+  const handleToggleLogScale = (enabled: boolean) => {
+    setLogScale(enabled);
+    logScaleRef.current = enabled;
+    persistChartVisualSettings(indicatorsRef.current, timeframeRef.current, { logScale: enabled });
+  };
+
+  const handlePaneHeightChange = useCallback(
+    (nextRatio: number) => {
+      setRsiHeightRatio(nextRatio);
+      rsiHeightRatioRef.current = nextRatio;
+      persistChartVisualSettings(indicatorsRef.current, timeframeRef.current, {
+        rsiHeightRatio: nextRatio,
+      });
+    },
+    [persistChartVisualSettings],
+  );
+
+  const handleResetLayout = useCallback(() => {
+    setRsiHeightRatio(DEFAULT_RSI_HEIGHT_RATIO);
+    rsiHeightRatioRef.current = DEFAULT_RSI_HEIGHT_RATIO;
+    persistChartVisualSettings(indicatorsRef.current, timeframeRef.current, {
+      rsiHeightRatio: DEFAULT_RSI_HEIGHT_RATIO,
+    });
+  }, [persistChartVisualSettings]);
 
   const isPositive = activeStock.change >= 0;
 
@@ -1402,8 +1682,17 @@ export function Market() {
               <button
                 type="button"
                 className="tv-action-btn"
+                onClick={handleResetLayout}
+                title="Reset layout to default pane proportions"
+              >
+                <RotateCcw size={12} />
+                <span>Reset layout</span>
+              </button>
+              <button
+                type="button"
+                className="tv-action-btn"
                 onClick={handleOpenGlobalSettings}
-                title="Open Indicator Settings"
+                title="Open Chart Settings"
               >
                 <SlidersHorizontal size={12} />
                 <span>Settings</span>
@@ -1463,6 +1752,10 @@ export function Market() {
                 timeframe={timeframe}
                 bars={bars}
                 indicators={indicators}
+                logScale={logScale}
+                rsiHeightRatio={rsiHeightRatio}
+                onPaneHeightChange={handlePaneHeightChange}
+                onResetLayout={handleResetLayout}
                 onUpdateIndicators={handleUpdateIndicators}
                 onOpenSettings={setSettingsTarget}
                 onRemoveMa={handleRemoveMa}
@@ -1505,9 +1798,11 @@ export function Market() {
       {rightPanel === "watchlist" && !focusMode && (
       <aside className="tv-watchlist-sidebar" aria-label="My Watchlist">
         <div className="tv-wl-header">
-          <span className="tv-wl-title">WATCHLIST</span>
+          <span className="tv-wl-title">{activeGroup ? `GROUP · ${activeGroup.name.toUpperCase()}` : "WATCHLIST"}</span>
           <span className="tv-wl-count">
-            {selectedSector === "Any Sector" && !showFavoritesOnly
+            {activeGroup
+              ? activeGroup.symbols.length
+              : selectedSector === "Any Sector" && !showFavoritesOnly
               ? watchlistStocks.length
               : `${filteredWatchlist.length} / ${watchlistStocks.length}`}
           </span>
@@ -1534,7 +1829,7 @@ export function Market() {
           )}
         </div>
 
-        {/* Find & Add Stock Bar (works identically to Main Watchlist) */}
+        {/* Find & Add Stock Bar (adds to active group when viewing a group, or All Saved otherwise) */}
         <div className="tv-wl-add-wrap">
           <div className="tv-wl-add-bar">
             <div className="tv-wl-search">
@@ -1548,7 +1843,10 @@ export function Market() {
                   if (e.key === "Enter") {
                     e.preventDefault();
                     const candidate = addSuggestions[0]?.symbol ?? addQuery.trim();
-                    if (candidate) void handleAddWatchlist(candidate);
+                    if (candidate) {
+                      if (activeGroup) void handleAddStockToActiveGroup(activeGroup, candidate);
+                      else void handleAddWatchlist(candidate);
+                    }
                   } else if (e.key === "Escape") {
                     setAddQuery("");
                     setAddSuggestions([]);
@@ -1562,9 +1860,12 @@ export function Market() {
               disabled={!addQuery.trim() || addingBusy}
               onClick={() => {
                 const candidate = addSuggestions[0]?.symbol ?? addQuery.trim();
-                if (candidate) void handleAddWatchlist(candidate);
+                if (candidate) {
+                  if (activeGroup) void handleAddStockToActiveGroup(activeGroup, candidate);
+                  else void handleAddWatchlist(candidate);
+                }
               }}
-              title="Add stock to Watchlist"
+              title={activeGroup ? `Add stock to ${activeGroup.name}` : "Add stock to Watchlist"}
             >
               <Plus size={13} />
               <span>Add</span>
@@ -1574,17 +1875,22 @@ export function Market() {
           {addQuery.trim() && addSuggestions.length > 0 && (
             <div className="tv-wl-suggestions">
               {addSuggestions.map((stk) => {
-                const alreadySaved = savedSymbolSet.has(stk.symbol.toUpperCase());
+                const symUpper = stk.symbol.toUpperCase();
+                const inTarget = activeGroup
+                  ? activeGroup.symbols.some((s) => s.toUpperCase() === symUpper)
+                  : savedSymbolSet.has(symUpper);
                 return (
                   <button
                     key={stk.symbol}
                     type="button"
                     className="tv-wl-suggestion-item"
                     onClick={() => {
-                      if (alreadySaved) {
+                      if (inTarget) {
                         selectStock(stk.symbol);
                         setAddQuery("");
                         setAddSuggestions([]);
+                      } else if (activeGroup) {
+                        void handleAddStockToActiveGroup(activeGroup, stk.symbol);
                       } else {
                         void handleAddWatchlist(stk.symbol);
                       }
@@ -1594,8 +1900,8 @@ export function Market() {
                       <b>{stk.symbol}</b>
                       <small>{stk.name}</small>
                     </span>
-                    <span className={`tv-wl-sugg-tag ${alreadySaved ? "saved" : "add"}`}>
-                      {alreadySaved ? "Saved" : "+ Add"}
+                    <span className={`tv-wl-sugg-tag ${inTarget ? "saved" : "add"}`}>
+                      {inTarget ? (activeGroup ? "In group" : "Saved") : "+ Add"}
                     </span>
                   </button>
                 );
@@ -1620,15 +1926,44 @@ export function Market() {
             All Saved
           </button>
           {watchlistGroups.map((grp) => (
-            <button
-              key={grp.id}
-              type="button"
-              className={`tv-wl-group-chip ${activeGroupId === grp.id ? "active" : ""}`}
-              onClick={() => setActiveGroupId(activeGroupId === grp.id ? null : grp.id)}
-              title={`${grp.name} (${grp.symbols.length} stocks)`}
-            >
-              {grp.name} ({grp.symbols.length})
-            </button>
+            <div key={grp.id} className="tv-wl-group-pill-wrap">
+              <button
+                type="button"
+                className={`tv-wl-group-chip ${activeGroupId === grp.id ? "active" : ""}`}
+                onClick={() => setActiveGroupId(activeGroupId === grp.id ? null : grp.id)}
+                title={`${grp.name} (${grp.symbols.length} stocks)`}
+              >
+                {grp.name} ({grp.symbols.length})
+              </button>
+              <button
+                type="button"
+                className="tv-wl-group-icon-btn"
+                title={`Rename ${grp.name}`}
+                aria-label={`Rename ${grp.name}`}
+                onClick={() => {
+                  setEditingGroupId(grp.id);
+                  setEditingGroupName(grp.name);
+                }}
+              >
+                <Pencil size={10} />
+              </button>
+              <button
+                type="button"
+                className="tv-wl-group-icon-btn danger"
+                title={deleteGroupConfirm?.id === grp.id ? `Confirm delete ${grp.name}` : `Delete ${grp.name}`}
+                aria-label={deleteGroupConfirm?.id === grp.id ? `Confirm delete ${grp.name}` : `Delete ${grp.name}`}
+                onClick={() => {
+                  if (deleteGroupConfirm?.id === grp.id) {
+                    void handleDeleteGroup(grp);
+                    setDeleteGroupConfirm(null);
+                  } else {
+                    setDeleteGroupConfirm({ id: grp.id, name: grp.name });
+                  }
+                }}
+              >
+                {deleteGroupConfirm?.id === grp.id ? <Trash2 size={11} color="#dc2626" /> : <X size={11} />}
+              </button>
+            </div>
           ))}
           <button
             type="button"
@@ -1640,6 +1975,48 @@ export function Market() {
             <span>+ Group</span>
           </button>
         </div>
+
+        {editingGroupId !== null && (
+          <div className="tv-wl-group-create">
+            <input
+              type="text"
+              placeholder="Rename group..."
+              aria-label="Rename group"
+              value={editingGroupName}
+              onChange={(e) => setEditingGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const targetGrp = watchlistGroups.find((g) => g.id === editingGroupId);
+                  if (targetGrp) void handleRenameGroup(targetGrp, editingGroupName);
+                } else if (e.key === "Escape") {
+                  setEditingGroupId(null);
+                  setEditingGroupName("");
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const targetGrp = watchlistGroups.find((g) => g.id === editingGroupId);
+                if (targetGrp) void handleRenameGroup(targetGrp, editingGroupName);
+              }}
+            >
+              <Check size={12} />
+            </button>
+            <button
+              type="button"
+              className="tv-wl-group-cancel-btn"
+              aria-label="Cancel rename"
+              onClick={() => {
+                setEditingGroupId(null);
+                setEditingGroupName("");
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
 
         {showGroupCreate && (
           <div className="tv-wl-group-create">
@@ -1779,7 +2156,8 @@ export function Market() {
         </div>
 
         <div className={`tv-wl-rows ${listRefreshError ? "is-stale" : ""}`}>
-          {/* Pinned Benchmark Index Row Always Accessible at Top */}
+          {/* Pinned Benchmark Index Row shown in All Saved view */}
+          {activeGroup === null && (
           <div
             role="button"
             tabIndex={0}
@@ -1812,6 +2190,7 @@ export function Market() {
             </span>
             <span />
           </div>
+          )}
 
           {loadingWatchlist && watchlistStocks.length === 0 ? (
             <div className="tv-wl-empty">Loading saved watchlist…</div>
@@ -1864,25 +2243,54 @@ export function Market() {
                   <span className={`tv-wl-chg ${hasNoQuoteData(stk) ? "" : pos ? "tv-up" : "tv-down"}`}>
                     {hasNoQuoteData(stk) ? "—" : `${pos ? "+" : ""}${stk.change_pct.toFixed(2)}%`}
                   </span>
-                  <button
-                    type="button"
-                    className="tv-wl-remove-btn"
-                    title={`Remove ${stk.symbol} from watchlist`}
-                    aria-label={`Remove ${stk.symbol} from watchlist`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleRemoveWatchlist(stk.symbol);
-                    }}
-                  >
-                    <Trash2 size={11} />
-                  </button>
+                  <span className="tv-wl-row-actions" onClick={(e) => e.stopPropagation()}>
+                    <GroupMembershipMenu
+                      symbol={stk.symbol}
+                      groups={watchlistGroups}
+                      activeGroup={activeGroup}
+                      onToggleGroupStock={handleToggleStockInGroup}
+                      onCreateGroupWithStock={handleCreateGroupWithStock}
+                      compact
+                    />
+                    {activeGroup ? (
+                      <button
+                        type="button"
+                        className="tv-wl-remove-btn"
+                        title={`Remove from this group`}
+                        aria-label={`Remove ${stk.symbol} from this group`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleStockInGroup(activeGroup, stk.symbol);
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="tv-wl-remove-btn"
+                        title={`Remove ${stk.symbol} from watchlist`}
+                        aria-label={`Remove ${stk.symbol} from watchlist`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRemoveWatchlist(stk.symbol);
+                        }}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    )}
+                  </span>
                 </div>
               );
             })
           )}
           {!loadingWatchlist && filteredWatchlist.length === 0 && (
             <div className="tv-wl-empty">
-              {watchlistStocks.length === 0
+              {activeGroup && activeGroup.symbols.length === 0
+                ? "No stocks in this group yet — add one"
+                : activeGroup
+                ? `No stocks match filters inside ${activeGroup.name}.`
+                : watchlistStocks.length === 0
                 ? "Your watchlist is empty. Search above to add PSX stocks."
                 : showFavoritesOnly
                 ? `No Favourite stocks${selectedSector !== "Any Sector" ? ` in ${selectedSector}` : ""}. Click the star beside a stock.`
@@ -2029,12 +2437,16 @@ export function Market() {
         onOpenSettings={setSettingsTarget}
       />
 
-      {/* TradingView-style Full Indicator Settings Modal */}
+      {/* TradingView-style Chart & Indicator Settings Modal */}
       <IndicatorSettingsModal
         target={settingsTarget}
         state={indicators}
+        logScale={logScale}
+        rsiHeightRatio={rsiHeightRatio}
         onSelectTarget={setSettingsTarget}
         onUpdateState={handleUpdateIndicators}
+        onToggleLogScale={handleToggleLogScale}
+        onResetLayout={handleResetLayout}
         onRemoveMa={handleRemoveMa}
         onClose={() => setSettingsTarget(null)}
       />

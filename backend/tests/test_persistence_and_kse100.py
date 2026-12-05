@@ -311,6 +311,70 @@ class PersistenceAndKse100Tests(unittest.TestCase):
         self.assertEqual(second["user_preferences"]["inserted"], 0)
         self.assertEqual(second["screener_settings"]["inserted"], 0)
 
+    def test_chart_pane_heights_log_scale_and_watchlist_group_isolation(self):
+        reg = self.client.post("/api/auth/register", json={"email": "chart-wl@test.local", "password": "temporary-test-password"})
+        self.assertEqual(reg.status_code, 201)
+        headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        # Bug 1 & Log scale: persist custom RSI height ratio and logScale alongside 60/40 bands
+        chart_doc = {
+            "settingsVersion": 3,
+            "styleV3Applied": True,
+            "timeframe": "1D",
+            "logScale": True,
+            "paneHeights": {"rsiRatio": 0.42},
+            "indicators": {
+                "rsi": {"enabled": True, "upperLevel": 60, "lowerLevel": 40, "lineWidth": 2},
+            },
+        }
+        put_pref = self.client.put(
+            "/api/preferences",
+            headers=headers,
+            json={"chart_settings": json.dumps(chart_doc)},
+        )
+        self.assertEqual(put_pref.status_code, 200)
+        got_pref = self.client.get("/api/preferences", headers=headers).json()
+        parsed_chart = json.loads(got_pref["chart_settings"])
+        self.assertEqual(parsed_chart["settingsVersion"], 3)
+        self.assertTrue(parsed_chart["styleV3Applied"])
+        self.assertTrue(parsed_chart["logScale"])
+        self.assertEqual(parsed_chart["paneHeights"]["rsiRatio"], 0.42)
+        self.assertEqual(parsed_chart["indicators"]["rsi"]["lineWidth"], 2)
+        self.assertEqual(parsed_chart["indicators"]["rsi"]["upperLevel"], 60)
+        self.assertEqual(parsed_chart["indicators"]["rsi"]["lowerLevel"], 40)
+
+        # Bug 2: Watchlist groups multi-membership, duplicate rename 409 guard, remove/delete leaves All Saved intact
+        add_wl = self.client.post("/api/watchlist", headers=headers, json={"symbol": "OGDC"})
+        self.assertEqual(add_wl.status_code, 201)
+        g1 = self.client.post("/api/watchlist/groups", headers=headers, json={"name": "PPOO", "symbols": []})
+        self.assertEqual(g1.status_code, 201)
+        g1_id = g1.json()["item"]["id"]
+        g2 = self.client.post("/api/watchlist/groups", headers=headers, json={"name": "Tech", "symbols": []})
+        self.assertEqual(g2.status_code, 201)
+        g2_id = g2.json()["item"]["id"]
+
+        for sym in ("OGDC", "HBL", "FCCL"):
+            r = self.client.post(f"/api/watchlist/groups/{g1_id}/stocks", headers=headers, json={"symbol": sym})
+            self.assertEqual(r.status_code, 201)
+        # Multi-group membership for OGDC
+        r2 = self.client.post(f"/api/watchlist/groups/{g2_id}/stocks", headers=headers, json={"symbol": "OGDC"})
+        self.assertEqual(r2.status_code, 201)
+
+        # Duplicate rename conflict returns 409 instead of 500
+        dup_rename = self.client.patch(f"/api/watchlist/groups/{g1_id}", headers=headers, json={"name": "Tech"})
+        self.assertEqual(dup_rename.status_code, 409)
+
+        # Remove one stock from PPOO, confirm All Saved OGDC stays intact
+        rem = self.client.delete(f"/api/watchlist/groups/{g1_id}/stocks/OGDC", headers=headers)
+        self.assertEqual(rem.status_code, 200)
+        self.assertEqual(rem.json()["item"]["symbols"], ["HBL", "FCCL"])
+
+        # Delete PPOO group, confirm All Saved still holds OGDC
+        del_grp = self.client.delete(f"/api/watchlist/groups/{g1_id}", headers=headers)
+        self.assertEqual(del_grp.status_code, 200)
+        wl_after = self.client.get("/api/watchlist", headers=headers).json()["items"]
+        self.assertTrue(any(item["symbol"] == "OGDC" for item in wl_after))
+
 
 if __name__ == "__main__":
     unittest.main()

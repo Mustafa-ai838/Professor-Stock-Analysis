@@ -13,6 +13,7 @@ import {
 } from "./indicatorsMath";
 
 export type SettingsTarget =
+  | { kind: "chart" }
   | { kind: "ma"; id: string }
   | { kind: "bollinger" }
   | { kind: "rsi" }
@@ -442,8 +443,12 @@ function TvLineWidthSelect({
 interface IndicatorSettingsModalProps {
   target: SettingsTarget | null;
   state: ChartIndicatorsState;
+  logScale?: boolean;
+  rsiHeightRatio?: number;
   onSelectTarget?: (next: SettingsTarget) => void;
   onUpdateState: (next: ChartIndicatorsState) => void;
+  onToggleLogScale?: (enabled: boolean) => void;
+  onResetLayout?: () => void;
   onRemoveMa: (id: string) => void;
   onClose: () => void;
 }
@@ -451,16 +456,23 @@ interface IndicatorSettingsModalProps {
 export function IndicatorSettingsModal({
   target,
   state,
+  logScale = false,
+  rsiHeightRatio = 0.28,
+  onSelectTarget,
   onUpdateState,
+  onToggleLogScale,
+  onResetLayout,
   onRemoveMa,
   onClose,
 }: IndicatorSettingsModalProps) {
   const [tab, setTab] = useState<"inputs" | "style">("inputs");
   const [snapshot, setSnapshot] = useState<ChartIndicatorsState | null>(null);
+  const [logSnapshot, setLogSnapshot] = useState<boolean>(logScale);
 
   useEffect(() => {
     if (target) {
       setSnapshot(structuredClone(state));
+      setLogSnapshot(logScale);
       setTab("inputs");
     } else {
       setSnapshot(null);
@@ -475,7 +487,9 @@ export function IndicatorSettingsModal({
     target.kind === "ma" ? state.mas.find((m) => m.id === target.id) : undefined;
 
   const title =
-    target.kind === "ma" && activeMa
+    target.kind === "chart"
+      ? "Chart Settings"
+      : target.kind === "ma" && activeMa
       ? `${activeMa.type} ${activeMa.length}`
       : target.kind === "bollinger"
       ? "Bollinger Bands"
@@ -501,7 +515,10 @@ export function IndicatorSettingsModal({
     onUpdateState({ ...state, volume: { ...state.volume, ...patch } });
 
   const handleReset = () => {
-    if (target.kind === "ma") {
+    if (target.kind === "chart") {
+      onToggleLogScale?.(false);
+      onResetLayout?.();
+    } else if (target.kind === "ma") {
       const idx = state.mas.findIndex((m) => m.id === target.id);
       const def =
         DEFAULT_INDICATORS_STATE.mas[idx] ??
@@ -518,16 +535,20 @@ export function IndicatorSettingsModal({
   };
 
   const handleConfirm = () => {
-    onUpdateState(structuredClone(state));
+    if (target.kind !== "chart") {
+      onUpdateState(structuredClone(state));
+    }
     onClose();
   };
 
   const handleCancel = () => {
     if (snapshot) onUpdateState(snapshot);
+    if (logSnapshot !== logScale) onToggleLogScale?.(logSnapshot);
     onClose();
   };
 
   const handleRemove = () => {
+    if (target.kind === "chart") return;
     if (target.kind === "ma") {
       onRemoveMa(target.id);
     } else if (target.kind === "bollinger") {
@@ -542,7 +563,7 @@ export function IndicatorSettingsModal({
 
   return (
     <div className="tv-modal-backdrop" onClick={handleCancel}>
-      <div className="tv-settings-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Indicator Settings">
+      <div className="tv-settings-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
         <div className="tv-dialog-header">
           <h3>{title}</h3>
           <button type="button" className="tv-icon-close" onClick={handleCancel} aria-label="Cancel settings">
@@ -550,18 +571,97 @@ export function IndicatorSettingsModal({
           </button>
         </div>
 
+        {onSelectTarget && (
+          <div className="tv-settings-quicknav" role="navigation" aria-label="Settings section">
+            <button
+              type="button"
+              className={`tv-quicknav-pill ${target.kind === "chart" ? "active" : ""}`}
+              onClick={() => onSelectTarget({ kind: "chart" })}
+            >
+              Chart
+            </button>
+            {state.bollinger.enabled && (
+              <button
+                type="button"
+                className={`tv-quicknav-pill ${target.kind === "bollinger" ? "active" : ""}`}
+                onClick={() => onSelectTarget({ kind: "bollinger" })}
+              >
+                BB
+              </button>
+            )}
+            {state.rsi.enabled && (
+              <button
+                type="button"
+                className={`tv-quicknav-pill ${target.kind === "rsi" ? "active" : ""}`}
+                onClick={() => onSelectTarget({ kind: "rsi" })}
+              >
+                RSI
+              </button>
+            )}
+            {state.volume.enabled && (
+              <button
+                type="button"
+                className={`tv-quicknav-pill ${target.kind === "volume" ? "active" : ""}`}
+                onClick={() => onSelectTarget({ kind: "volume" })}
+              >
+                Vol
+              </button>
+            )}
+            {state.mas.map((ma) => (
+              <button
+                key={ma.id}
+                type="button"
+                className={`tv-quicknav-pill ${target.kind === "ma" && target.id === ma.id ? "active" : ""}`}
+                onClick={() => onSelectTarget({ kind: "ma", id: ma.id })}
+              >
+                {ma.type} {ma.length}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Inputs / Style Tabs */}
-        <div className="tv-settings-tabs">
-          <button type="button" className={tab === "inputs" ? "active" : ""} onClick={() => setTab("inputs")}>
-            Inputs
-          </button>
-          <button type="button" className={tab === "style" ? "active" : ""} onClick={() => setTab("style")}>
-            Style
-          </button>
-        </div>
+        {target.kind !== "chart" && (
+          <div className="tv-settings-tabs">
+            <button type="button" className={tab === "inputs" ? "active" : ""} onClick={() => setTab("inputs")}>
+              Inputs
+            </button>
+            <button type="button" className={tab === "style" ? "active" : ""} onClick={() => setTab("style")}>
+              Style
+            </button>
+          </div>
+        )}
 
         {/* Settings Body */}
         <div className="tv-settings-body">
+          {target.kind === "chart" && (
+            <>
+              <div className="tv-setting-field">
+                <label htmlFor="tv-log-scale-toggle">Log scale</label>
+                <input
+                  id="tv-log-scale-toggle"
+                  type="checkbox"
+                  checked={Boolean(logScale)}
+                  onChange={(e) => onToggleLogScale?.(e.target.checked)}
+                />
+              </div>
+              <div className="tv-setting-field">
+                <label>RSI pane height</label>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="tv-setting-readonly">{Math.round(rsiHeightRatio * 100)}% of chart</span>
+                  {onResetLayout && (
+                    <button
+                      type="button"
+                      className="tv-btn-secondary"
+                      onClick={() => onResetLayout()}
+                    >
+                      Reset layout
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
           {target.kind === "ma" && activeMa && tab === "inputs" && (
             <>
               <div className="tv-setting-field">
@@ -1147,9 +1247,11 @@ export function IndicatorSettingsModal({
             <button type="button" className="tv-btn-ghost" onClick={handleReset}>
               <RotateCcw size={13} /> Defaults
             </button>
-            <button type="button" className="tv-btn-ghost danger" onClick={handleRemove}>
-              <Trash2 size={13} /> Remove
-            </button>
+            {target.kind !== "chart" && (
+              <button type="button" className="tv-btn-ghost danger" onClick={handleRemove}>
+                <Trash2 size={13} /> Remove
+              </button>
+            )}
           </div>
           <div className="tv-footer-right">
             <button type="button" className="tv-btn-secondary" onClick={handleCancel}>

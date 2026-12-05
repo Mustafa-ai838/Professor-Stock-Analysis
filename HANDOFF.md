@@ -38,3 +38,17 @@
 - **Frontend (`SectorReturns.tsx`)**: Uses `usePolling` to re-fetch ~60s only while the tab is visible and market is open, re-sorts dynamically per `Kings only`/`All stocks` & `Top 3`/`Top 5`/`All`, and displays `As of <date time PKT>` near panel titles.
 - **Cron & Health Security (`routes.py`)**: `/api/cron/daily` requires `CRON_SECRET` when configured or when running on hosted environments (`VERCEL`, `RENDER`, `RAILWAY_ENVIRONMENT`) and rejects unauthorized callers with `401`. `/api/health` exposes `last_success_time`, `history_last_date`, `last_daily_status`, and `last_daily_error`.
 - **Owner Action Required for Cloud Cron**: Ensure `CRON_SECRET` is configured in Vercel Environment Variables (Vercel automatically passes `Authorization: Bearer $CRON_SECRET` to cron runs) and optionally in GitHub Repository Secrets (`CRON_SECRET`) for the `.github/workflows/daily-psx-update.yml` workflow.
+
+## 5. Chart TradingView Styling, Pane Height Persistence & Watchlist Groups
+
+- **Chart Styling & Log Scale (`TradingViewChart.tsx`, `indicatorsMath.ts`, `IndicatorModals.tsx`, `index.css`)**:
+  - Updated `DEFAULT_INDICATORS_STATE` and v3 preference migration (`SETTINGS_VERSION = 3` in `chartConfig.ts`) for `1px` candle borders/wicks, `1px` Bollinger/RSI lines, `6%` BB cloud fill, `30%` compact volume bars, and no vertical grid lines (`rgba(19, 23, 34, 0.035)` faint horizontal grid), while preserving existing `60/40` RSI band values and user custom colours.
+  - Configured `tickMarkFormatter` (`month` names at month starts; `day` numbers shown only when zoomed in) and enabled coloured BB price-axis tags (`Upper`, `Basis`, `Lower`).
+  - Added `Chart Settings` tab in `IndicatorModals.tsx` (`SettingsTarget = { kind: "chart" }`) with `Log scale` (`PriceScaleMode.Logarithmic`) and `Reset layout`.
+- **RSI Pane Height Persistence (`TradingViewChart.tsx`, `Market.tsx`)**:
+  - Default RSI pane stretch factor raised from `0.15` to `DEFAULT_RSI_HEIGHT_RATIO = 0.28` (~28%).
+  - Dragging the pane separator captures measured pane heights on pointer release, updates `paneHeights.rsiRatio` in `chart_settings` (`PUT /api/preferences` via `saveWithRetry` + scoped `localStorage`), and applies `logScale` / `rsiHeightRatio` in-place via lightweight effects without losing height on timeframe/symbol/indicator changes or reloads.
+- **Watchlist Groups (`GroupMembershipMenu.tsx`, `Market.tsx`, `Watchlist.tsx`, `backend/app/api/routes.py` / `frontend/app/api/routes.py`)**:
+  - Added shared viewport-clamped `GroupMembershipMenu` popover (`Add to group...` checkboxes + inline create + `"Remove from this group"`) on every row across both `All Saved` and custom groups on `/chart` and `/watchlist`.
+  - Fixed custom group views to resolve catalog/live-quoted stocks even outside `All Saved`, hide the pinned `KSE-100` benchmark row inside custom groups, show `"No stocks in this group yet — add one"` when empty, wire `"Find stock to add..."` to the active group, support inline group rename (with `409` duplicate-name guard in `PATCH /api/watchlist/groups/{group_id}`), and keep `All Saved` intact when deleting groups or removing group items.
+- **Pending Commit/Deploy**: All edits above remain uncommitted locally as requested (`Commit only when I say`).

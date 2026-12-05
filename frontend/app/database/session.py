@@ -50,8 +50,18 @@ def _extract_candidate_url(raw_url: str) -> str:
 def _resolve_database_url() -> tuple[str, dict]:
     candidates = [(name, os.getenv(name, "").strip()) for name in _ENV_DB_KEYS if os.getenv(name, "").strip()]
     if not candidates:
-        if os.getenv("VERCEL"):
-            return "sqlite:////tmp/professor_stocks.db", {"check_same_thread": False}
+        hosted_environment = bool(
+            os.getenv("VERCEL")
+            or os.getenv("RENDER")
+            or os.getenv("RAILWAY_ENVIRONMENT")
+            or os.getenv("RAILWAY_PROJECT_ID")
+        )
+        if hosted_environment:
+            raise ValueError(
+                "DATABASE_URL is not configured on this hosted environment. "
+                "Set the DATABASE_URL environment variable to a Neon/Supabase PostgreSQL connection string. "
+                "Refusing to fall back to ephemeral SQLite in production."
+            )
         target_dir = _BACKEND_DIR.parent / "backend" if (_BACKEND_DIR.name == "frontend" and (_BACKEND_DIR.parent / "backend" / "professor_stocks.db").exists()) else _BACKEND_DIR
         local_db = (target_dir / "professor_stocks.db").as_posix()
         return f"sqlite:///{local_db}", {"check_same_thread": False}

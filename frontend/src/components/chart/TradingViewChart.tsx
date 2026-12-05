@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, Maximize2, RotateCcw, Settings, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Eye, EyeOff, LayoutGrid, Maximize2, RotateCcw, Settings, X, ZoomIn, ZoomOut } from "lucide-react";
 import {
   CandlestickSeries,
   ColorType,
@@ -7,6 +7,8 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  PriceScaleMode,
+  TickMarkType,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -15,7 +17,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { PricePoint } from "../../types";
-import { isKse100Symbol } from "../../config/chartConfig";
+import { DEFAULT_RSI_HEIGHT_RATIO, isKse100Symbol } from "../../config/chartConfig";
 import { BandFillPrimitive } from "./BandFillPrimitive";
 import {
   computeBollingerBands,
@@ -34,10 +36,45 @@ interface TradingViewChartProps {
   timeframe: string;
   bars: PricePoint[];
   indicators: ChartIndicatorsState;
+  logScale?: boolean;
+  rsiHeightRatio?: number;
+  onPaneHeightChange?: (nextRsiRatio: number) => void;
+  onResetLayout?: () => void;
   onUpdateIndicators: (next: ChartIndicatorsState) => void;
   onOpenSettings: (target: SettingsTarget) => void;
   onRemoveMa: (id: string) => void;
   onToggleIndicator: (kind: "bollinger" | "rsi" | "volume", enabled: boolean) => void;
+}
+
+export function clampRsiRatio(ratio: number | undefined | null): number {
+  if (typeof ratio !== "number" || !Number.isFinite(ratio)) return DEFAULT_RSI_HEIGHT_RATIO;
+  return Math.max(0.12, Math.min(0.75, Math.round(ratio * 1000) / 1000));
+}
+
+function toUtcDateFromChartTime(time: Time): Date | null {
+  if (typeof time === "number" && Number.isFinite(time)) {
+    return new Date(time * 1000);
+  }
+  if (typeof time === "string") {
+    const parsed = Date.parse(`${time.slice(0, 10)}T00:00:00Z`);
+    return Number.isNaN(parsed) ? null : new Date(parsed);
+  }
+  if (time && typeof time === "object" && "year" in time && "month" in time && "day" in time) {
+    return new Date(Date.UTC(time.year, time.month - 1, time.day));
+  }
+  return null;
+}
+
+function applyPaneProportions(chart: IChartApi | null, rsiRatio: number): void {
+  if (!chart) return;
+  const panes = chart.panes();
+  if (panes.length >= 2) {
+    const clamped = clampRsiRatio(rsiRatio);
+    panes[0].setStretchFactor(Number((1 - clamped).toFixed(4)));
+    panes[1].setStretchFactor(Number(clamped.toFixed(4)));
+  } else if (panes.length === 1) {
+    panes[0].setStretchFactor(1.0);
+  }
 }
 
 interface HoveredReadout {
@@ -94,6 +131,10 @@ export function TradingViewChart({
   timeframe,
   bars,
   indicators,
+  logScale = false,
+  rsiHeightRatio = DEFAULT_RSI_HEIGHT_RATIO,
+  onPaneHeightChange,
+  onResetLayout,
   onUpdateIndicators,
   onOpenSettings,
   onRemoveMa,
@@ -105,6 +146,12 @@ export function TradingViewChart({
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick", Time> | null>(null);
   const lastViewKeyRef = useRef<string>("");
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const rsiHeightRatioRef = useRef<number>(clampRsiRatio(rsiHeightRatio));
+  const logScaleRef = useRef<boolean>(logScale);
+  const onPaneHeightChangeRef = useRef(onPaneHeightChange);
+  rsiHeightRatioRef.current = clampRsiRatio(rsiHeightRatio);
+  logScaleRef.current = logScale;
+  onPaneHeightChangeRef.current = onPaneHeightChange;
   const [chartReady, setChartReady] = useState(false);
 
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -219,13 +266,13 @@ export function TradingViewChart({
         fontSize: 11,
         panes: {
           enableResize: true,
-          separatorColor: "#e0e3eb",
+          separatorColor: "#e6e8ef",
           separatorHoverColor: "#2962ff",
         },
       },
       grid: {
-        vertLines: { color: "#f2f4f8", style: LineStyle.Solid },
-        horzLines: { color: "#f2f4f8", style: LineStyle.Solid },
+        vertLines: { visible: false },
+        horzLines: { visible: true, color: "rgba(19, 23, 34, 0.035)", style: LineStyle.Solid },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -243,13 +290,17 @@ export function TradingViewChart({
         },
       },
       rightPriceScale: {
-        borderColor: "#e0e3eb",
+        borderColor: "#ebedf2",
+        mode: logScaleRef.current ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
         autoScale: true,
-        scaleMargins: { top: 0.04, bottom: 0.12 },
+        scaleMargins: {
+          top: 0.05,
+          bottom: indicators.volume.enabled && indicators.volume.visible && !isCloseOnlyIndex ? 0.14 : 0.08,
+        },
         alignLabels: true,
       },
       timeScale: {
-        borderColor: "#e0e3eb",
+        borderColor: "#ebedf2",
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 4,
@@ -257,6 +308,39 @@ export function TradingViewChart({
         minBarSpacing: 0.2,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
+          const d = toUtcDateFromChartTime(time);
+          if (!d) return null;
+          if (tickMarkType === TickMarkType.Year) {
+            return String(d.getUTCFullYear());
+          }
+          if (tickMarkType === TickMarkType.Month) {
+            return d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+          }
+          if (tickMarkType === TickMarkType.DayOfMonth) {
+            const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
+            const visibleCount = logical ? logical.to - logical.from : initialVisibleCount(timeframe, cleanBars.length);
+            const zoomThreshold = isIntraday ? 60 : 40;
+            if (visibleCount <= zoomThreshold) {
+              return String(d.getUTCDate());
+            }
+            return "";
+          }
+          if (tickMarkType === TickMarkType.Time || tickMarkType === TickMarkType.TimeWithSeconds) {
+            const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
+            const visibleCount = logical ? logical.to - logical.from : 120;
+            if (visibleCount <= 70) {
+              return d.toLocaleTimeString("en-GB", {
+                timeZone: "Asia/Karachi",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              });
+            }
+            return "";
+          }
+          return null;
+        },
       },
       kineticScroll: {
         mouse: false,
@@ -283,7 +367,10 @@ export function TradingViewChart({
       {
         upColor: "#089981",
         downColor: "#f23645",
-        borderVisible: false,
+        borderVisible: true,
+        borderUpColor: "#089981",
+        borderDownColor: "#f23645",
+        wickVisible: true,
         wickUpColor: "#089981",
         wickDownColor: "#f23645",
         priceLineVisible: true,
@@ -360,7 +447,7 @@ export function TradingViewChart({
             lineWidth: toLineWidth(bbCfg.upperLineWidth ?? bbCfg.lineWidth),
             lineStyle: toLineStyle(bbCfg.upperLineStyle || bbCfg.lineStyle),
             priceLineVisible: false,
-            lastValueVisible: false,
+            lastValueVisible: true,
             crosshairMarkerVisible: false,
           },
           0,
@@ -376,7 +463,7 @@ export function TradingViewChart({
             lineWidth: toLineWidth(bbCfg.lowerLineWidth ?? bbCfg.lineWidth),
             lineStyle: toLineStyle(bbCfg.lowerLineStyle || bbCfg.lineStyle),
             priceLineVisible: false,
-            lastValueVisible: false,
+            lastValueVisible: true,
             crosshairMarkerVisible: false,
           },
           0,
@@ -389,10 +476,10 @@ export function TradingViewChart({
           LineSeries,
           {
             color: bbCfg.basisColor,
-            lineWidth: toLineWidth(bbCfg.basisLineWidth ?? Math.max(1.5, bbCfg.lineWidth)),
+            lineWidth: toLineWidth(bbCfg.basisLineWidth ?? bbCfg.lineWidth),
             lineStyle: toLineStyle(bbCfg.basisLineStyle || bbCfg.lineStyle),
             priceLineVisible: false,
-            lastValueVisible: false,
+            lastValueVisible: true,
             crosshairMarkerVisible: false,
           },
           0,
@@ -488,7 +575,7 @@ export function TradingViewChart({
       }
       const volScale = chart.panes()[0]?.priceScale("volume") ?? chart.priceScale("volume", 0);
       volScale?.applyOptions({
-        scaleMargins: { top: 0.88, bottom: 0 },
+        scaleMargins: { top: 0.87, bottom: 0 },
       });
     }
 
@@ -595,14 +682,8 @@ export function TradingViewChart({
       });
     }
 
-    // Apply balanced TradingView pane stretch proportions (85% Candlesticks+Vol, 15% RSI thin ~80-90px)
-    const panes = chart.panes();
-    if (panes.length >= 2) {
-      panes[0].setStretchFactor(0.85);
-      panes[1].setStretchFactor(0.15);
-    } else if (panes.length === 1) {
-      panes[0].setStretchFactor(1.0);
-    }
+    // Apply persisted TradingView pane stretch proportions (default ~72% main, 28% RSI)
+    applyPaneProportions(chart, rsiHeightRatioRef.current);
 
     // Restore pan/zoom if merely adjusting indicators; fit neatly for new symbol/timeframe
     if (isSameView && savedLogicalRangeRef.current) {
@@ -652,9 +733,40 @@ export function TradingViewChart({
       );
     };
 
-    const rafId = requestAnimationFrame(syncPanePositions);
+    const rafId = requestAnimationFrame(() => {
+      applyPaneProportions(chart, rsiHeightRatioRef.current);
+      syncPanePositions();
+    });
     const resizeObs = new ResizeObserver(() => syncPanePositions());
     resizeObs.observe(container);
+
+    // Capture manual pane separator drag (mouse or touch) and persist ratio
+    let dragActive = false;
+    const handlePointerDown = () => {
+      dragActive = true;
+    };
+    const commitDraggedPaneHeight = () => {
+      if (!dragActive) return;
+      dragActive = false;
+      requestAnimationFrame(() => {
+        const currentPanes = chart.panes();
+        if (currentPanes.length < 2) return;
+        const h0 = currentPanes[0].getHeight();
+        const h1 = currentPanes[1].getHeight();
+        const total = h0 + h1;
+        if (total > 40 && h1 > 10) {
+          const measured = clampRsiRatio(h1 / total);
+          if (Math.abs(measured - rsiHeightRatioRef.current) >= 0.008) {
+            rsiHeightRatioRef.current = measured;
+            onPaneHeightChangeRef.current?.(measured);
+          }
+          syncPanePositions();
+        }
+      });
+    };
+    container.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerup", commitDraggedPaneHeight);
+    window.addEventListener("pointercancel", commitDraggedPaneHeight);
 
     // Prevent outer window scroll while mouse wheel zooms over chart canvas
     const handleWheel = (e: WheelEvent) => {
@@ -669,6 +781,9 @@ export function TradingViewChart({
     container.addEventListener("dblclick", handleDblClick);
 
     return () => {
+      container.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", commitDraggedPaneHeight);
+      window.removeEventListener("pointercancel", commitDraggedPaneHeight);
       container.removeEventListener("wheel", handleWheel);
       container.removeEventListener("dblclick", handleDblClick);
       cancelAnimationFrame(rafId);
@@ -680,6 +795,30 @@ export function TradingViewChart({
       setChartReady(false);
     };
   }, [cleanBars, chartTimes, computed, indicators, isIntraday, symbol, timeframe]);
+
+  // Update Log scale mode & saved pane proportions in-place without rebuilding chart
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.panes()[0]?.priceScale("right")?.applyOptions({
+      mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+    });
+  }, [logScale, chartReady]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    applyPaneProportions(chart, rsiHeightRatio);
+    const raf = requestAnimationFrame(() => {
+      const currentPanes = chart.panes();
+      const h0 = currentPanes[0]?.getHeight();
+      if (typeof h0 === "number" && h0 > 0) {
+        const nextRsi = Math.round(h0 + 6);
+        setPaneOffsets((prev) => (prev.rsiTop === nextRsi ? prev : { rsiTop: nextRsi }));
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [rsiHeightRatio, chartReady]);
 
   const zoomStep = (factor: number) => {
     const chart = chartRef.current;
@@ -736,28 +875,28 @@ export function TradingViewChart({
           <div className="tv-ohlc-bar">
             {isCloseOnlyIndex ? (
               <>
-                <span>
-                  Close <b className={activeReadout.change >= 0 ? "tv-up" : "tv-down"}>{activeReadout.close.toFixed(2)}</b>
+                <span className="tv-ohlc-item">
+                  Close <span className={`tv-ohlc-num ${activeReadout.change >= 0 ? "tv-up" : "tv-down"}`}>{activeReadout.close.toFixed(2)}</span>
                 </span>
-                <span className="tv-data-note">Index feed has closes only; OHLC and volume are unavailable.</span>
+                <span className="tv-data-note">Index feed has closes only.</span>
               </>
             ) : (
               <>
-                <span>
-                  O <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.open.toFixed(2)}</b>
+                <span className="tv-ohlc-item">
+                  O<span className={`tv-ohlc-num ${activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}`}>{activeReadout.open.toFixed(2)}</span>
                 </span>
-                <span>
-                  H <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.high.toFixed(2)}</b>
+                <span className="tv-ohlc-item">
+                  H<span className={`tv-ohlc-num ${activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}`}>{activeReadout.high.toFixed(2)}</span>
                 </span>
-                <span>
-                  L <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.low.toFixed(2)}</b>
+                <span className="tv-ohlc-item">
+                  L<span className={`tv-ohlc-num ${activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}`}>{activeReadout.low.toFixed(2)}</span>
                 </span>
-                <span>
-                  C <b className={activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}>{activeReadout.close.toFixed(2)}</b>
+                <span className="tv-ohlc-item">
+                  C<span className={`tv-ohlc-num ${activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"}`}>{activeReadout.close.toFixed(2)}</span>
                 </span>
               </>
             )}
-            <span className={activeReadout.change >= 0 ? "tv-up" : "tv-down"}>
+            <span className={`tv-ohlc-num ${activeReadout.change >= 0 ? "tv-up" : "tv-down"}`}>
               {activeReadout.change >= 0 ? "+" : ""}
               {activeReadout.change.toFixed(2)} ({activeReadout.changePct >= 0 ? "+" : ""}
               {activeReadout.changePct.toFixed(2)}%)
@@ -765,7 +904,7 @@ export function TradingViewChart({
           </div>
         )}
 
-        {/* Volume Legend Pill (Pane 0 overlaid at bottom) */}
+        {/* Volume Legend Row */}
         {indicators.volume.enabled && !isCloseOnlyIndex && (
           <div className={`tv-legend-pill ${!indicators.volume.visible ? "muted" : ""}`}>
             <button
@@ -775,7 +914,15 @@ export function TradingViewChart({
               title="Click to open Volume settings"
             >
               <span>Vol</span>
-              {activeReadout && <b className="tv-legend-val">{formatCompactVolume(activeReadout.volume)}</b>}
+              {activeReadout && (
+                <span
+                  className={`tv-legend-val ${
+                    activeReadout.close >= activeReadout.open ? "tv-up" : "tv-down"
+                  }`}
+                >
+                  {formatCompactVolume(activeReadout.volume)}
+                </span>
+              )}
             </button>
             <div className="tv-legend-tools">
               <button
@@ -813,15 +960,15 @@ export function TradingViewChart({
               >
                 <span
                   className="tv-legend-line"
-                  style={{ backgroundColor: config.color, height: `${Math.max(2, Math.min(4, config.lineWidth))}px` }}
+                  style={{ backgroundColor: config.color, height: "1px" }}
                 />
                 <span>
                   {config.type} {config.length} {config.source}
                 </span>
                 {val != null && (
-                  <b className="tv-legend-val" style={{ color: config.color }}>
+                  <span className="tv-legend-val" style={{ color: config.color }}>
                     {val.toFixed(2)}
-                  </b>
+                  </span>
                 )}
               </button>
               <div className="tv-legend-tools">
@@ -856,14 +1003,22 @@ export function TradingViewChart({
               onClick={() => onOpenSettings({ kind: "bollinger" })}
               title="Click to open Bollinger Bands settings"
             >
-              <span className="tv-legend-line" style={{ backgroundColor: indicators.bollinger.basisColor }} />
+              <span className="tv-legend-line" style={{ backgroundColor: indicators.bollinger.basisColor, height: "1px" }} />
               <span>
                 BB {indicators.bollinger.length} {indicators.bollinger.source} {indicators.bollinger.stdDev}
               </span>
               {activeIdx >= 0 && computed.bb.upper[activeIdx] != null && (
-                <b className="tv-legend-val" style={{ color: indicators.bollinger.basisColor }}>
-                  {computed.bb.upper[activeIdx]!.toFixed(2)} / {computed.bb.lower[activeIdx]!.toFixed(2)}
-                </b>
+                <>
+                  <span className="tv-legend-val" style={{ color: indicators.bollinger.basisColor }}>
+                    {computed.bb.basis[activeIdx]?.toFixed(2) ?? "—"}
+                  </span>
+                  <span className="tv-legend-val" style={{ color: indicators.bollinger.upperColor || indicators.bollinger.bandColor }}>
+                    {computed.bb.upper[activeIdx]!.toFixed(2)}
+                  </span>
+                  <span className="tv-legend-val" style={{ color: indicators.bollinger.lowerColor || indicators.bollinger.bandColor }}>
+                    {computed.bb.lower[activeIdx]!.toFixed(2)}
+                  </span>
+                </>
               )}
             </button>
             <div className="tv-legend-tools">
@@ -904,16 +1059,16 @@ export function TradingViewChart({
                 className="tv-legend-line"
                 style={{
                   backgroundColor: indicators.rsi.color,
-                  height: `${Math.max(2, Math.min(4, indicators.rsi.lineWidth))}px`,
+                  height: "1px",
                 }}
               />
               <span>
                 RSI {indicators.rsi.length} {indicators.rsi.source}
               </span>
               {activeIdx >= 0 && computed.rsiData.rsi[activeIdx] != null && (
-                <b className="tv-legend-val" style={{ color: indicators.rsi.color }}>
+                <span className="tv-legend-val" style={{ color: indicators.rsi.color }}>
                   {computed.rsiData.rsi[activeIdx]!.toFixed(2)}
-                </b>
+                </span>
               )}
             </button>
             <div className="tv-legend-tools">
@@ -958,6 +1113,16 @@ export function TradingViewChart({
         >
           <Maximize2 size={13} />
         </button>
+        {onResetLayout && (
+          <button
+            type="button"
+            onClick={onResetLayout}
+            title="Reset layout"
+            aria-label="Reset layout"
+          >
+            <LayoutGrid size={13} />
+          </button>
+        )}
       </div>
     </div>
   );

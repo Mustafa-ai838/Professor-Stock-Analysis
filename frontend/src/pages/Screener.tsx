@@ -562,6 +562,8 @@ export function Screener() {
         setData(result);
         setLastQuotesUpdated(result.last_updated ?? new Date().toISOString());
         setRefreshError(null);
+        // Persist last screener result for Chart page watchlist panel
+        void saveScreenerResults(result, source, activeSort, activeOrder);
       } catch (err) {
         setData(null);
         setError(err instanceof ApiError ? err.message : "Failed to load screener data.");
@@ -772,6 +774,54 @@ export function Screener() {
     setCurrentPage(1);
     setStatusMessage('Applied preset: Daily/Weekly/Monthly RSI "Above 60".');
   };
+
+  const SCREENER_RESULTS_STORAGE_PREFIX = "psa_screener_results_v1:";
+
+  function screenerResultsStorageKey(): string {
+    const email = localStorage.getItem("psa_email")?.trim().toLowerCase() || "guest";
+    return `${SCREENER_RESULTS_STORAGE_PREFIX}${email}`;
+  }
+
+  interface SavedScreenerResult {
+    symbols: string[];
+    filters: ScreenerFilters;
+    sortBy: SortKey;
+    order: "asc" | "desc";
+    summary: string;
+    count: number;
+    updatedAt: number;
+    asOf: string | null;
+  }
+
+  async function saveScreenerResults(
+    result: ScreenerResponse,
+    filters: ScreenerFilters,
+    sortBy: SortKey,
+    order: "asc" | "desc",
+  ): Promise<void> {
+    const payload: SavedScreenerResult = {
+      symbols: (result.items ?? []).map((s) => s.symbol.toUpperCase()),
+      filters,
+      sortBy,
+      order,
+      summary: activeSummaryText,
+      count: result.total ?? (result.items ?? []).length,
+      updatedAt: Date.now(),
+      asOf: result.last_updated ?? null,
+    };
+    try {
+      const serialized = JSON.stringify(payload);
+      localStorage.setItem(screenerResultsStorageKey(), serialized);
+      void saveWithRetry(
+        "screener results",
+        () => api.savePreferences({ screener_results: serialized }),
+      ).catch(() => {
+        // DB save may fail if offline; localStorage copy remains
+      });
+    } catch {
+      // Ignore storage errors
+    }
+  }
 
   const handleToggleStockStar = (symbol: string) => {
     const upper = symbol.trim().toUpperCase();

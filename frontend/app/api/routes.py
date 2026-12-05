@@ -1669,7 +1669,13 @@ def save_preferences(
                 k: v for k, v in incoming_chart.items() if k not in {"favoriteSectors", "lastSector"}
             }
             merged_chart = {**existing_chart, **sanitized_chart}
-            merged_chart["settingsVersion"] = CURRENT_SETTINGS_VERSION
+            existing_ver = existing_chart.get("settingsVersion")
+            incoming_ver = sanitized_chart.get("settingsVersion")
+            merged_chart["settingsVersion"] = max(
+                CURRENT_SETTINGS_VERSION,
+                int(existing_ver) if isinstance(existing_ver, (int, float)) else CURRENT_SETTINGS_VERSION,
+                int(incoming_ver) if isinstance(incoming_ver, (int, float)) else CURRENT_SETTINGS_VERSION,
+            )
             pref.chart_settings = json.dumps(merged_chart)
         else:
             pref.chart_settings = payload.chart_settings
@@ -1702,6 +1708,9 @@ def save_preferences(
         existing_app = migrate_fill_missing(safe_json_loads(pref.app_settings_json, {}), DEFAULT_APP_SETTINGS)
         merged_app = {**existing_app, **payload.app_settings, "settingsVersion": CURRENT_SETTINGS_VERSION}
         pref.app_settings_json = json.dumps(merged_app)
+
+    if payload.screener_results is not None:
+        pref.screener_results_json = json.dumps(payload.screener_results)
 
     pref.settings_version = CURRENT_SETTINGS_VERSION
     pref.updated_at = utc_now()
@@ -1913,7 +1922,18 @@ def update_watchlist_group(
     if group is None:
         raise HTTPException(status_code=404, detail="Watchlist group not found.")
     if payload.name is not None and payload.name.strip():
-        group.name = payload.name.strip()
+        next_name = payload.name.strip()
+        if next_name != group.name:
+            conflict = db.scalar(
+                select(WatchlistGroup).where(
+                    WatchlistGroup.user_id == user.id,
+                    WatchlistGroup.name == next_name,
+                    WatchlistGroup.id != group.id,
+                )
+            )
+            if conflict is not None:
+                raise HTTPException(status_code=409, detail=f"Group '{next_name}' already exists.")
+        group.name = next_name
     if payload.symbols is not None:
         wanted = normalize_symbol_list(payload.symbols)
         existing_by_sym = {it.symbol.upper(): it for it in group.items}
