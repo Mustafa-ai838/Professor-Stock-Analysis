@@ -2458,31 +2458,43 @@ export function Market() {
               </select>
               <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
               <div className="tv-sector-stock-list">
-                {sectorStockRows.map((stock) => (
-                  <button type="button" key={stock.symbol} className={stock.symbol === selectedSymbol ? "active" : ""} onClick={() => selectStock(stock.symbol)}>
-                    <Star
-                      size={11}
-                      fill={favoriteStockSymbols.has(stock.symbol.toUpperCase()) ? "#eab308" : "none"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        const symbol = stock.symbol.toUpperCase();
-                        const isFavorite = favoriteStockSymbols.has(symbol);
-                        void saveWithRetry(
-                          `sector panel stock star ${symbol}`,
-                          () => api.toggleFavoriteStock(symbol, !isFavorite),
-                          {
-                            onSaved: (res) => {
-                              setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
-                              setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
+                  {sectorStockRows.map((stock) => (
+                    <button type="button" key={stock.symbol} className={stock.symbol === selectedSymbol ? "active" : ""} onClick={() => selectStock(stock.symbol)}>
+                      <Star
+                        size={11}
+                        fill={favoriteStockSymbols.has(stock.symbol.toUpperCase()) ? "#eab308" : "none"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const symbol = stock.symbol.toUpperCase();
+                          const isFavorite = favoriteStockSymbols.has(symbol);
+                          void saveWithRetry(
+                            `sector panel stock star ${symbol}`,
+                            () => api.toggleFavoriteStock(symbol, !isFavorite),
+                            {
+                              onSaved: (res) => {
+                                setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
+                              },
                             },
-                          },
-                        ).catch(() => {});
-                      }}
-                    />
-                    <b>{stock.symbol}</b>
-                    <span>{formatNumber(stock.price)}</span>
-                  </button>
-                ))}
+                          ).catch(() => {});
+                        }}
+                      />
+                      <b>{stock.symbol}</b>
+                      <span style={{ marginLeft: "auto", display: "flex", gap: 8, fontSize: 11 }}>
+                        <span>{formatNumber(stock.price)}</span>
+                        {(() => {
+                          const pct = stock.change_pct ?? 0;
+                          const chg = stock.price - stock.price / (1 + pct / 100);
+                          const color = pct > 0 ? "#16a34a" : pct < 0 ? "#dc2626" : "#6b7280";
+                          return (
+                            <>
+                              <span style={{ color }}>{Number.isFinite(chg) ? chg.toFixed(2) : "–"}</span>
+                              <span style={{ color }}>{pct >= 0 ? "+" : ""}{pct.toFixed(2)}%</span>
+                            </>
+                          );
+                        })()}
+                      </span>
+                    </button>
+                  ))}
               </div>
             </div>
           )}
