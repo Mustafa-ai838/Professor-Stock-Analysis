@@ -47,6 +47,8 @@ class HistoricalPrice(Base):
     low: Mapped[float] = mapped_column(Float)
     close: Mapped[float] = mapped_column(Float)
     volume: Mapped[int] = mapped_column(Integer)
+    flag: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
 
     stock: Mapped[Stock] = relationship(back_populates="history")
 

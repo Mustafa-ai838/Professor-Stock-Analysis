@@ -126,6 +126,7 @@ RANGE_DAYS = {
     "6M": 126,
     "1Y": 252,
     "5Y": 1260,
+    "ALL": 100000,
 }
 SECTOR_LOOKBACKS = {"1D": 1, "1W": 5, "1M": 21, "3M": 63, "6M": 126, "1Y": 252}
 
@@ -754,7 +755,7 @@ def stock_history(
     if days is None:
         raise HTTPException(
             status_code=422,
-            detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, or 5Y.",
+            detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, 5Y, or ALL.",
         )
     if _uses_psx_lens():
         try:
@@ -770,7 +771,7 @@ def stock_history(
             raise HTTPException(status_code=404, detail=f"Stock symbol {symbol.upper()} was not found.")
         points = db.scalars(
             select(HistoricalPrice).where(HistoricalPrice.stock_id == stock.id)
-            .order_by(HistoricalPrice.timestamp.desc()).limit(2 if requested == "1D" else days)
+            .order_by(HistoricalPrice.timestamp.desc()).limit(None if requested == "ALL" else (2 if requested == "1D" else days))
         ).all()
         if requested in {"1D", "5M", "15M", "1H", "4H"} and points:
             latest = points[0]
