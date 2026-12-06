@@ -757,7 +757,7 @@ def stock_history(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, 5Y, or ALL.",
         )
-    if _uses_psx_lens():
+    if _uses_psx_lens() and requested in {"5M", "15M", "1H", "4H"}:
         try:
             return provider.history(symbol.upper(), requested)
         except ProviderNotFound as error:
@@ -769,43 +769,63 @@ def stock_history(
         stock = db.scalar(select(Stock).where(Stock.symbol == symbol.upper()))
         if stock is None:
             raise HTTPException(status_code=404, detail=f"Stock symbol {symbol.upper()} was not found.")
-        points = db.scalars(
+        rows = db.scalars(
             select(HistoricalPrice).where(HistoricalPrice.stock_id == stock.id)
-            .order_by(HistoricalPrice.timestamp.desc()).limit(None if requested == "ALL" else (2 if requested == "1D" else days))
+            .order_by(HistoricalPrice.timestamp.asc())
         ).all()
-        if requested in {"1D", "5M", "15M", "1H", "4H"} and points:
-            latest = points[0]
-            intraday = provider.intraday_history(stock.symbol, {
-                "timestamp": latest.timestamp,
-                "open": latest.open,
-                "high": latest.high,
-                "low": latest.low,
-                "close": latest.close,
-                "volume": latest.volume,
-            })
-            items = [
-                {
-                    "timestamp": _utc_iso(point["timestamp"]),
-                    "open": point["open"],
-                    "high": point["high"],
-                    "low": point["low"],
-                    "close": point["close"],
-                    "volume": point["volume"],
-                }
-                for point in intraday
-            ]
+        daily_items = [
+            {
+                "timestamp": point.timestamp.isoformat() if hasattr(point.timestamp, "isoformat") else str(point.timestamp)[:10],
+                "open": point.open,
+                "high": point.high,
+                "low": point.low,
+                "close": point.close,
+                "volume": point.volume,
+            }
+            for point in rows
+            if point.open is not None and point.high is not None and point.low is not None and point.close is not None
+            and point.open > 0 and point.high > 0 and point.low > 0 and point.close > 0
+        ]
+        # Append today's live quote if today is not already in history
+        try:
+            q = provider._quote(stock.symbol) if hasattr(provider, "_quote") else None
+        except Exception:
+            q = None
+        if isinstance(q, tuple):
+            q = q[0]
+        if isinstance(q, dict):
+            q_date = (q.get("last_traded") or "")[:10]
+            q_price = q.get("price")
+            if q_date and q_price is not None and (not daily_items or daily_items[-1]["timestamp"] < q_date):
+                daily_items.append({
+                    "timestamp": q_date,
+                    "open": q.get("open") if q.get("open") is not None else q_price,
+                    "high": max(q.get("high") if q.get("high") is not None else q_price, q_price),
+                    "low": min(q.get("low") if q.get("low") is not None else q_price, q_price),
+                    "close": q_price,
+                    "volume": q.get("volume") if q.get("volume") is not None else 0,
+                })
+        if requested in {"1W"}:
+            items_raw = provider._aggregate_weekly(daily_items)
+        elif requested in {"1M"}:
+            items_raw = provider._aggregate_monthly(daily_items)
+        elif requested in {"3M"}:
+            items_raw = provider._aggregate_quarterly(daily_items)
+        elif requested in {"1Y"}:
+            items_raw = provider._aggregate_yearly(daily_items)
         else:
-            items = [
-                {
-                    "timestamp": _utc_iso(point.timestamp),
-                    "open": point.open,
-                    "high": point.high,
-                    "low": point.low,
-                    "close": point.close,
-                    "volume": point.volume,
-                }
-                for point in reversed(points)
-            ]
+            items_raw = daily_items
+        items = [
+            {
+                "timestamp": _utc_iso(__import__("datetime").datetime.strptime(str(p["timestamp"])[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)) if "T" not in str(p["timestamp"]) else _utc_iso(__import__("datetime").datetime.fromisoformat(str(p["timestamp"]).replace("Z","+00:00"))),
+                "open": p["open"],
+                "high": p["high"],
+                "low": p["low"],
+                "close": p["close"],
+                "volume": p["volume"],
+            }
+            for p in items_raw
+        ]
         return {
             "symbol": stock.symbol,
             "range": requested,
