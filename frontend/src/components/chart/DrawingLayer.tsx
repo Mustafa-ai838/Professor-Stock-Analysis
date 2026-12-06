@@ -233,12 +233,14 @@ export function DrawingLayer({
         updateDocument((current) => ({ ...current, drawings: [...current.drawings, drawing] }));
         setSelectedId(drawing.id);
       }
+      setTool("cursor");
       return;
     }
     if (tool === "horizontal" || tool === "vertical") {
       const drawing = makeDrawing(tool, symbol, timeframe, [currentPoint.point], selectedColor, selectedWidth);
       updateDocument((current) => ({ ...current, drawings: [...current.drawings, drawing] }));
       setSelectedId(drawing.id);
+      setTool("cursor");
       return;
     }
     if (!pendingPoint) {
@@ -249,6 +251,7 @@ export function DrawingLayer({
     updateDocument((current) => ({ ...current, drawings: [...current.drawings, drawing] }));
     setSelectedId(drawing.id);
     setPendingPoint(null);
+    setTool("cursor");
   };
 
   const startDrag = (
@@ -318,6 +321,12 @@ export function DrawingLayer({
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setTool("cursor");
+        setPendingPoint(null);
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
         undo();
