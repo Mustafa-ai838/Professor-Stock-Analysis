@@ -2458,7 +2458,13 @@ export function Market() {
               </select>
               <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
               <div className="tv-sector-stock-list">
-                  {sectorStockRows.map((stock) => (
+                  {[...sectorStockRows]
+                    .sort((a, b) => {
+                      const aFav = favoriteStockSymbols.has(a.symbol.toUpperCase()) ? 0 : 1;
+                      const bFav = favoriteStockSymbols.has(b.symbol.toUpperCase()) ? 0 : 1;
+                      return aFav - bFav;
+                    })
+                    .map((stock) => (
                     <button type="button" key={stock.symbol} className={stock.symbol === selectedSymbol ? "active" : ""} onClick={() => selectStock(stock.symbol)}>
                       <Star
                         size={11}
