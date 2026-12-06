@@ -1311,8 +1311,6 @@ export function Market() {
             data_source: "PSX_LENS",
           };
         })
-      : selectedSector !== "Any Sector" && sectorStockRows.length > 0
-      ? sectorStockRows
       : watchlistStocks;
 
     const matching = sourceList.filter((stk) => {
@@ -2472,23 +2470,17 @@ export function Market() {
                         void saveWithRetry(
                           `sector panel stock star ${symbol}`,
                           () => api.toggleFavoriteStock(symbol, !isFavorite),
-                           {
-                             onSaved: (res) => {
-                               setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
-                               setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
-                               if (!isFavorite) {
-                                 void handleAddWatchlist(symbol);
-                               }
-                             },
-                           },
+                          {
+                            onSaved: (res) => {
+                              setFavoriteStockSymbols(new Set(res.favorite_stocks.map((s) => s.toUpperCase())));
+                              setWatchlistStocks((prev) => prev.map((w) => (w.symbol.toUpperCase() === symbol ? { ...w, is_favorite: res.is_favorite } : w)));
+                            },
+                          },
                         ).catch(() => {});
                       }}
                     />
                     <b>{stock.symbol}</b>
                     <span>{formatNumber(stock.price)}</span>
-                    <span style={{ color: (stock.change_pct ?? 0) >= 0 ? "#16a34a" : "#dc2626", marginLeft: 6 }}>
-                      {stock.change_pct != null ? `${stock.change_pct >= 0 ? "+" : ""}${stock.change_pct.toFixed(2)}%` : "–"}
-                    </span>
                   </button>
                 ))}
               </div>
