@@ -376,6 +376,7 @@ export function Market() {
   const [alertTarget, setAlertTarget] = useState("");
   const [alertCondition, setAlertCondition] = useState<"above" | "below">("above");
   const [sectorStockQuery, setSectorStockQuery] = useState("");
+  const [sectorsPanelScreener, setSectorsPanelScreener] = useState(false);
   const [sectorStockRows, setSectorStockRows] = useState<Stock[]>([]);
   const [favoriteStockSymbols, setFavoriteStockSymbols] = useState<Set<string>>(new Set());
   const [notificationPrices, setNotificationPrices] = useState<Record<string, number>>({});
@@ -2456,7 +2457,10 @@ export function Market() {
               <select value={selectedSector} onChange={(e) => handleSelectSector(e.target.value)}>
                 {orderedSectorOptions.map((sector) => <option key={sector} value={sector}>{sector}</option>)}
               </select>
-               <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
+                <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
+                <button type="button" onClick={() => setSectorsPanelScreener((v) => !v)} style={{ width: "100%", padding: "4px 8px", fontSize: 12, cursor: "pointer", border: "1px solid var(--border,#24304a)", background: sectorsPanelScreener ? "var(--accent,#2962ff)" : "var(--card,#131a2b)", color: sectorsPanelScreener ? "#fff" : "var(--text,#e6e8ef)", borderRadius: 4, marginTop: 4 }}>
+                  Screener ({screenerResult?.count ?? 0})
+                </button>
                <div style={{ position: "sticky", top: 0, display: "flex", alignItems: "center", gap: 8, padding: "4px 6px", fontSize: 10, color: "var(--muted, #9aa3b2)", background: "var(--card, #131a2b)", borderBottom: "1px solid var(--border, #24304a)", zIndex: 2 }}>
                  <span style={{ width: 14 }} />
                  <span style={{ flex: 1 }}>Symbol</span>
@@ -2464,14 +2468,19 @@ export function Market() {
                  <span style={{ width: 52, textAlign: "right" }}>Chg</span>
                  <span style={{ width: 52, textAlign: "right" }}>Chg%</span>
                </div>
-               <div className="tv-sector-stock-list">
-                  {[...sectorStockRows]
-                    .sort((a, b) => {
-                      const aFav = favoriteStockSymbols.has(a.symbol.toUpperCase()) ? 0 : 1;
-                      const bFav = favoriteStockSymbols.has(b.symbol.toUpperCase()) ? 0 : 1;
-                      return aFav - bFav;
-                    })
-                    .map((stock) => (
+                <div className="tv-sector-stock-list">
+                   {(sectorsPanelScreener && screenerResult?.symbols?.length
+                     ? screenerResult.symbols.map((sym) => {
+                         const upper = sym.toUpperCase();
+                         const found = catalogStocks.find((s) => s.symbol.toUpperCase() === upper) || sectorStockRows.find((s) => s.symbol.toUpperCase() === upper);
+                         return found ?? { symbol: upper, name: upper, sector: "Unknown", price: 0, change_pct: 0, volume: null, market_cap: null, dividend_yield: null, is_favorite: favoriteStockSymbols.has(upper), data_source: "PSX_LENS" } as Stock;
+                       })
+                     : [...sectorStockRows].sort((a, b) => {
+                         const aFav = favoriteStockSymbols.has(a.symbol.toUpperCase()) ? 0 : 1;
+                         const bFav = favoriteStockSymbols.has(b.symbol.toUpperCase()) ? 0 : 1;
+                         return aFav - bFav;
+                       })
+                   ).map((stock) => (
                     <button type="button" key={stock.symbol} className={stock.symbol === selectedSymbol ? "active" : ""} onClick={() => selectStock(stock.symbol)}>
                       <Star
                         size={11}
