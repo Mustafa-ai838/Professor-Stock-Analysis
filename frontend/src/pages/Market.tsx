@@ -2456,8 +2456,15 @@ export function Market() {
               <select value={selectedSector} onChange={(e) => handleSelectSector(e.target.value)}>
                 {orderedSectorOptions.map((sector) => <option key={sector} value={sector}>{sector}</option>)}
               </select>
-              <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
-              <div className="tv-sector-stock-list">
+               <input type="search" value={sectorStockQuery} onChange={(e) => setSectorStockQuery(e.target.value)} placeholder="Search stock" />
+               <div style={{ position: "sticky", top: 0, display: "flex", alignItems: "center", gap: 8, padding: "4px 6px", fontSize: 10, color: "var(--muted, #9aa3b2)", background: "var(--card, #131a2b)", borderBottom: "1px solid var(--border, #24304a)", zIndex: 2 }}>
+                 <span style={{ width: 14 }} />
+                 <span style={{ flex: 1 }}>Symbol</span>
+                 <span style={{ width: 52, textAlign: "right" }}>Last</span>
+                 <span style={{ width: 52, textAlign: "right" }}>Chg</span>
+                 <span style={{ width: 52, textAlign: "right" }}>Chg%</span>
+               </div>
+               <div className="tv-sector-stock-list">
                   {[...sectorStockRows]
                     .sort((a, b) => {
                       const aFav = favoriteStockSymbols.has(a.symbol.toUpperCase()) ? 0 : 1;
