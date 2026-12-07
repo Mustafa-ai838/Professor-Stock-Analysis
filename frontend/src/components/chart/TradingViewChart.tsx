@@ -264,9 +264,9 @@ export function TradingViewChart({
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: "#ffffff" },
-        textColor: "#787b86",
+        textColor: "#131722",
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
-        fontSize: 12,
+        fontSize: 13,
         panes: {
           enableResize: true,
           separatorColor: "#e6e8ef",
@@ -274,8 +274,8 @@ export function TradingViewChart({
         },
       },
       grid: {
-        vertLines: { visible: true, color: "#f0f3fa", style: LineStyle.Solid },
-        horzLines: { visible: true, color: "#f0f3fa", style: LineStyle.Solid },
+        vertLines: { visible: false },
+        horzLines: { visible: false },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -297,8 +297,8 @@ export function TradingViewChart({
         mode: logScaleRef.current ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
         autoScale: true,
         scaleMargins: {
-          top: 0.05,
-          bottom: indicators.volume.enabled && indicators.volume.visible && !isCloseOnlyIndex ? 0.14 : 0.08,
+          top: 0.08,
+          bottom: 0.28,
         },
         alignLabels: true,
       },
@@ -306,8 +306,8 @@ export function TradingViewChart({
         borderColor: "#ebedf2",
         timeVisible: isIntraday,
         secondsVisible: false,
-        rightOffset: 4,
-        barSpacing: 5.5,
+        rightOffset: 16,
+        barSpacing: 14.5,
         minBarSpacing: 0.5,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
@@ -570,7 +570,7 @@ export function TradingViewChart({
             return {
               time: chartTimes[i],
               value: b.volume,
-              color: hexToRgba(isUp ? vCfg.upColor : vCfg.downColor, vCfg.opacity),
+              color: hexToRgba(isUp ? vCfg.upColor : "#e91e63", vCfg.opacity),
             };
           }),
         );
@@ -597,7 +597,7 @@ export function TradingViewChart({
       }
       const volScale = chart.panes()[0]?.priceScale("volume") ?? chart.priceScale("volume", 0);
       volScale?.applyOptions({
-        scaleMargins: { top: 0.87, bottom: 0 },
+        scaleMargins: { top: 0.72, bottom: 0 },
       });
     }
 

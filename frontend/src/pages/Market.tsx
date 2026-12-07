@@ -218,7 +218,7 @@ function normalizeLoadedIndicators(
     ind.bollinger.upperLineWidth = 1;
     ind.bollinger.lowerLineWidth = 1;
     if ((ind.bollinger.fillOpacity ?? 0.08) >= 0.08) ind.bollinger.fillOpacity = 0.06;
-    if ((ind.volume.opacity ?? 0.6) >= 0.55) ind.volume.opacity = 0.3;
+    if ((ind.volume.opacity ?? 0.6) >= 0.55) ind.volume.opacity = 0.5;
   }
   if (!ind.rsi.upperLineStyle) ind.rsi.upperLineStyle = "dashed";
   if (!ind.rsi.lowerLineStyle) ind.rsi.lowerLineStyle = "dashed";
@@ -279,7 +279,7 @@ function loadCachedChartSettings(): {
   return {
     indicators: structuredClone(DEFAULT_INDICATORS_STATE),
     timeframe: "1D",
-     logScale: false,
+     logScale: true,
      chartType: "candles",
      rsiHeightRatio: DEFAULT_RSI_HEIGHT_RATIO,
     updatedAt: 0,
