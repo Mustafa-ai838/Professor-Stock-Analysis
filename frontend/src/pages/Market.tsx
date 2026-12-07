@@ -209,6 +209,15 @@ function normalizeLoadedIndicators(
       ind.rsi.upperColor = "#089981";
     }
   }
+  // Migrate legacy blue Bollinger (#2196f3) to new TradingView colors
+  if (ind.bollinger.bandColor === "#2196f3" || ind.bollinger.upperColor === "#2196f3") {
+    ind.bollinger.basisColor = "#089981";
+    ind.bollinger.bandColor = "#089981";
+    ind.bollinger.upperColor = "#089981";
+    ind.bollinger.lowerColor = "#e91e63";
+    ind.bollinger.fillColor = "#2196f3";
+    ind.bollinger.fillOpacity = 0.04;
+  }
   // One-time v3 refinement upgrade (thin 1px lines, lighter BB/Volume opacity while preserving 60/40 bands)
   if (!styleV3Applied && sourceVersion < 3) {
     ind.rsi.lineWidth = 1;
