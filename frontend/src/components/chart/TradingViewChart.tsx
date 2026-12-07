@@ -618,7 +618,7 @@ export function TradingViewChart({
           lastValueVisible: rCfg.visible,
           crosshairMarkerVisible: true,
           autoscaleInfoProvider: () => ({
-            priceRange: { minValue: 0, maxValue: 100 },
+            priceRange: { minValue: 35, maxValue: 97 },
           }),
         },
         rsiPaneIdx,
