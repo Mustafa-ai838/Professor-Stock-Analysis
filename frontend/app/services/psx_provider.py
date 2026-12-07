@@ -1,4 +1,4 @@
-"""Backend-only adapter for the documented, delayed PSX Lens REST API."""
+﻿"""Backend-only adapter for the documented, delayed PSX Lens REST API."""
 
 import html as _html_mod
 from html.parser import HTMLParser
@@ -1421,6 +1421,10 @@ class PSXLensProviderAdapter:
         weekly: dict[tuple[int, int], dict] = {}
         order: list[tuple[int, int]] = []
         for bar in daily_items:
+            if bar.get("open") is None or bar.get("high") is None or bar.get("low") is None or bar.get("close") is None:
+                continue
+            if bar["open"] <= 0 or bar["high"] <= 0 or bar["low"] <= 0 or bar["close"] <= 0:
+                continue
             try:
                 iso = datetime.strptime(bar["timestamp"], "%Y-%m-%d").isocalendar()
                 key = (iso.year, iso.week)
@@ -1438,8 +1442,8 @@ class PSXLensProviderAdapter:
                 }
             else:
                 w = weekly[key]
-                w["high"] = max(w["high"], bar["high"], bar["open"], bar["close"])
-                w["low"] = min(w["low"], bar["low"], bar["open"], bar["close"])
+                w["high"] = max(w["high"], bar["high"])
+                w["low"] = min(w["low"], bar["low"])
                 w["close"] = bar["close"]
                 w["volume"] += bar["volume"]
         return [weekly[k] for k in order]
@@ -1450,6 +1454,8 @@ class PSXLensProviderAdapter:
         monthly: dict[tuple[int, int], dict] = {}
         order: list[tuple[int, int]] = []
         for bar in daily_items:
+            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
+            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
             try:
                 dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
                 key = (dt.year, dt.month)
@@ -1467,8 +1473,8 @@ class PSXLensProviderAdapter:
                 }
             else:
                 m = monthly[key]
-                m["high"] = round(max(m["high"], bar["high"], bar["open"], bar["close"]), 2)
-                m["low"] = round(min(m["low"], bar["low"], bar["open"], bar["close"]), 2)
+                m["high"] = round(max(m["high"], bar["high"]), 2)
+                m["low"] = round(min(m["low"], bar["low"]), 2)
                 m["close"] = bar["close"]
                 m["volume"] += bar["volume"]
         return [monthly[k] for k in order]
@@ -1479,6 +1485,8 @@ class PSXLensProviderAdapter:
         quarterly: dict[tuple[int, int], dict] = {}
         order: list[tuple[int, int]] = []
         for bar in daily_items:
+            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
+            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
             try:
                 dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
                 q = (dt.month - 1) // 3 + 1
@@ -1497,8 +1505,8 @@ class PSXLensProviderAdapter:
                 }
             else:
                 m = quarterly[key]
-                m["high"] = round(max(m["high"], bar["high"], bar["open"], bar["close"]), 2)
-                m["low"] = round(min(m["low"], bar["low"], bar["open"], bar["close"]), 2)
+                m["high"] = round(max(m["high"], bar["high"]), 2)
+                m["low"] = round(min(m["low"], bar["low"]), 2)
                 m["close"] = bar["close"]
                 m["volume"] += bar["volume"]
         return [quarterly[k] for k in order]
@@ -1509,6 +1517,8 @@ class PSXLensProviderAdapter:
         yearly: dict[int, dict] = {}
         order: list[int] = []
         for bar in daily_items:
+            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
+            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
             try:
                 dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
                 key = dt.year
@@ -1526,8 +1536,8 @@ class PSXLensProviderAdapter:
                 }
             else:
                 m = yearly[key]
-                m["high"] = round(max(m["high"], bar["high"], bar["open"], bar["close"]), 2)
-                m["low"] = round(min(m["low"], bar["low"], bar["open"], bar["close"]), 2)
+                m["high"] = round(max(m["high"], bar["high"]), 2)
+                m["low"] = round(min(m["low"], bar["low"]), 2)
                 m["close"] = bar["close"]
                 m["volume"] += bar["volume"]
         return [yearly[k] for k in order]
@@ -1785,7 +1795,7 @@ class PSXLensProviderAdapter:
                 "ex_date": ex_date,
                 "amount": amount,
                 "currency": "PKR",
-                "source": "PSX Lens · inferred from XD marker" if inferred else "PSX Lens",
+                "source": "PSX Lens Â· inferred from XD marker" if inferred else "PSX Lens",
                 "inferred": inferred,
             })
         dataset = freshness["datasets"].get("dividends", {})
@@ -2033,7 +2043,7 @@ class PSXLensProviderAdapter:
                 "headline": headline,
                 "summary": " ".join(str(item) for item in summary),
                 "published_at": date,
-                "source": "PSX Lens · delayed market wrap (CC BY 4.0)",
+                "source": "PSX Lens Â· delayed market wrap (CC BY 4.0)",
                 "url": f"https://psxlens.com/market-wrap/{date}",
             }],
             "data_source": self.source,
