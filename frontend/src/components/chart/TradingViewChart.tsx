@@ -266,7 +266,7 @@ export function TradingViewChart({
         background: { type: ColorType.Solid, color: "#ffffff" },
         textColor: "#131722",
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
-        fontSize: 13,
+        fontSize: 12,
         panes: {
           enableResize: true,
           separatorColor: "#e6e8ef",
@@ -307,7 +307,7 @@ export function TradingViewChart({
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 16,
-        barSpacing: 7.5,
+        barSpacing: 6,
         minBarSpacing: 0.5,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
