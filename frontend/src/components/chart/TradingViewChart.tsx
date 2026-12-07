@@ -132,7 +132,7 @@ export function TradingViewChart({
   timeframe,
   bars,
   indicators,
-  logScale = false,
+  logScale = true,
   chartType = "candles",
   rsiHeightRatio = DEFAULT_RSI_HEIGHT_RATIO,
   onPaneHeightChange,
@@ -266,7 +266,7 @@ export function TradingViewChart({
         background: { type: ColorType.Solid, color: "#ffffff" },
         textColor: "#787b86",
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
-        fontSize: 11,
+        fontSize: 12,
         panes: {
           enableResize: true,
           separatorColor: "#e6e8ef",
@@ -274,8 +274,8 @@ export function TradingViewChart({
         },
       },
       grid: {
-        vertLines: { visible: false },
-        horzLines: { visible: true, color: "rgba(19, 23, 34, 0.035)", style: LineStyle.Solid },
+        vertLines: { visible: true, color: "#f0f3fa", style: LineStyle.Solid },
+        horzLines: { visible: true, color: "#f0f3fa", style: LineStyle.Solid },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -308,7 +308,7 @@ export function TradingViewChart({
         secondsVisible: false,
         rightOffset: 4,
         barSpacing: 5.5,
-        minBarSpacing: 0.2,
+        minBarSpacing: 0.5,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
