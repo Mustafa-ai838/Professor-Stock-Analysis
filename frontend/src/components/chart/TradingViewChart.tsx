@@ -617,9 +617,6 @@ export function TradingViewChart({
           priceLineVisible: false,
           lastValueVisible: rCfg.visible,
           crosshairMarkerVisible: true,
-          autoscaleInfoProvider: () => ({
-            priceRange: { minValue: 35, maxValue: 97 },
-          }),
         },
         rsiPaneIdx,
       );
@@ -665,7 +662,7 @@ export function TradingViewChart({
         }
 
         if (rCfg.showFill && rCfg.showUpper !== false && rCfg.showLower !== false) {
-          const rsiFill = new BandFillPrimitive(hexToRgba(rCfg.upperColor || rCfg.color, rCfg.fillOpacity));
+          const rsiFill = new BandFillPrimitive(hexToRgba("#7e57c2", 0.1));
           rsiSeries.attachPrimitive(rsiFill);
           const bandPts = cleanBars
             .map((_, i) =>
