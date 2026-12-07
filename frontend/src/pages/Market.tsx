@@ -906,6 +906,7 @@ export function Market() {
       if (event.key === "Escape" && focusModeRef.current) {
         setFocusMode(false);
         persistPanelState(rightPanelRef.current, false);
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1743,6 +1744,12 @@ export function Market() {
                 const next = !focusMode;
                 setFocusMode(next);
                 persistPanelState(rightPanelRef.current, next);
+                const el = document.querySelector(".tv-workspace") as HTMLElement | null;
+                if (next && el && document.fullscreenEnabled) {
+                  el.requestFullscreen?.().catch(() => {});
+                } else if (!next && document.fullscreenElement) {
+                  document.exitFullscreen?.().catch(() => {});
+                }
               }}
               title={focusMode ? "Exit Focus (Esc)" : "Enter Focus (F)"}
             >
