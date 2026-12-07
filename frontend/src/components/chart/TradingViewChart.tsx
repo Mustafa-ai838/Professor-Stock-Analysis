@@ -333,12 +333,14 @@ export function TradingViewChart({
             const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
             const visibleCount = logical ? logical.to - logical.from : 120;
             if (visibleCount <= 70) {
-              return d.toLocaleTimeString("en-GB", {
+              const t = d.toLocaleTimeString("en-GB", {
                 timeZone: "Asia/Karachi",
                 hour: "2-digit",
                 minute: "2-digit",
                 hour12: false,
               });
+              if (t === "00:00") return "";
+              return t;
             }
             return "";
           }
@@ -346,11 +348,11 @@ export function TradingViewChart({
         },
       },
       kineticScroll: {
-        mouse: false,
+        mouse: true,
         touch: true,
       },
       handleScroll: {
-        mouseWheel: false,
+        mouseWheel: true,
         pressedMouseMove: true,
         horzTouchDrag: true,
         vertTouchDrag: false,
