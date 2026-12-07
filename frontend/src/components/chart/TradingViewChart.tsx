@@ -307,7 +307,7 @@ export function TradingViewChart({
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 16,
-        barSpacing: 14.5,
+        barSpacing: 7.5,
         minBarSpacing: 0.5,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
