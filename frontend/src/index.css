@@ -3395,15 +3395,11 @@ select option { background: #0d1a2a; }
   font-size: 13px;
 }
 
-.tv-legend-stack {
-  position: absolute;
-  top: 8px;
-  left: 12px;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  pointer-events: none;
+.tv-legend-title {
+  font-size: 11px;
+  font-weight: 400;
+  color: #131722;
+  line-height: 1.2;
 }
 
 .tv-subpane-legend {
