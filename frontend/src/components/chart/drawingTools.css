@@ -132,7 +132,7 @@
 }
 @media (pointer: coarse) {
   .chart-drawing-toolbar { display: none; }
-  .chart-drawing-touch-note { display: block; }
+  .chart-drawing-touch-note { display: none; }
   .chart-drawing-overlay.is-drawing { pointer-events: none; }
   .chart-drawing-stage .tv-legend-stack,
   .chart-drawing-stage .tv-subpane-legend { left: 12px; }

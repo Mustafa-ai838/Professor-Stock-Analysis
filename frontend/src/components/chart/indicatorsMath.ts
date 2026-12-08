@@ -101,7 +101,7 @@ export const DEFAULT_INDICATORS_STATE: ChartIndicatorsState = {
       color: "#2962ff",
       lineWidth: 2,
       lineStyle: "solid",
-      visible: true,
+      visible: false,
     },
     {
       id: "ma-2",

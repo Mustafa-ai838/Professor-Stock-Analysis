@@ -3295,6 +3295,14 @@ select option { background: #0d1a2a; }
   display: flex;
   align-items: center;
   gap: 2px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+.tv-timeframe-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .tv-tf-btn {
