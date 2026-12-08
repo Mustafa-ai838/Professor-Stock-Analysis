@@ -6299,3 +6299,24 @@ body.tv-focus-active .tv-light-main {
 :root { color-scheme: dark; }
 :root[data-theme='light'] { color-scheme: light; }
 select, option { color: var(--text); background: var(--card); }
+
+/* Mobile Focus Mode */
+@media (max-width: 820px) {
+  body.tv-focus-active .tv-light-topbar,
+  body.tv-focus-active .tv-light-main > *:not(.tv-workspace),
+  body.tv-focus-active .tv-bottom-nav,
+  body.tv-focus-active .tv-watchlist-sidebar,
+  body.tv-focus-active .tv-chart-drawing-toolbar {
+    display: none !important;
+  }
+  body.tv-focus-active .tv-light-main {
+    height: 100dvh !important;
+  }
+  body.tv-focus-active .tv-workspace {
+    height: 100dvh !important;
+    grid-template-columns: 1fr !important;
+  }
+  body.tv-focus-active .tv-chart-canvas {
+    height: 100% !important;
+  }
+}
