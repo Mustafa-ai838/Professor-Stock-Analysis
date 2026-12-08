@@ -355,13 +355,12 @@ export function TradingViewChart({
         mouseWheel: true,
         pressedMouseMove: true,
         horzTouchDrag: true,
-        vertTouchDrag: false,
+        vertTouchDrag: true,
       },
       handleScale: {
         axisPressedMouseMove: { time: true, price: true },
         mouseWheel: true,
         pinch: true,
-        axisDoubleClickReset: { time: true, price: true },
       },
     });
     chartRef.current = chart;
@@ -877,7 +876,7 @@ export function TradingViewChart({
   return (
     <div className="tv-chart-stage chart-drawing-stage" ref={stageRef}>
       {/* Main TradingView Canvas Host */}
-      <div ref={containerRef} className="tv-chart-canvas" style={{ touchAction: "none", overscrollBehavior: "contain" }} />
+      <div ref={containerRef} className="tv-chart-canvas" />
       <DrawingLayer
         symbol={symbol}
         timeframe={timeframe}
