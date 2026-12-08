@@ -355,7 +355,7 @@ export function TradingViewChart({
         mouseWheel: true,
         pressedMouseMove: true,
         horzTouchDrag: true,
-        vertTouchDrag: false,
+        vertTouchDrag: true,
       },
       handleScale: {
         axisPressedMouseMove: { time: true, price: true },
@@ -888,7 +888,7 @@ export function TradingViewChart({
       />
 
       {/* Top-Left Legend Overlay: OHLC + Active Price Indicators (Pane 0) */}
-      <div className="tv-legend-stack">
+      <div className="tv-legend-stack" style={{ pointerEvents: "none" }}>
         <div className="tv-legend-title">{symbol} · {timeframe} · PSX</div>
         {activeReadout && (
           <div className="tv-ohlc-bar">
