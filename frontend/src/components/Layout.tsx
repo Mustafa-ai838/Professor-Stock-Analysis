@@ -5,6 +5,7 @@ import {
   BriefcaseBusiness,
   Check,
   Crown,
+  BookOpen,
   Filter,
   LayoutDashboard,
   Newspaper,
@@ -38,6 +39,7 @@ const navItems = [
   { to: "/stock-analysis", label: "Stock Analysis", sidebarLabel: "Stock Analysis", icon: Activity },
   { to: "/sectors", label: "Sector Analysis", sidebarLabel: "Sector Analysis", icon: PieChart },
   { to: "/sector-returns", label: "Sector Returns", sidebarLabel: "Sector Returns", icon: Crown },
+  { to: "/trading-journal", label: "Trading Journal", sidebarLabel: "Trading Journal", icon: BookOpen },
   { to: "/news", label: "News", sidebarLabel: "News", icon: Newspaper },
   { to: "/portfolio", label: "Portfolio", sidebarLabel: "Portfolio", icon: BriefcaseBusiness },
   { to: "/settings", label: "Settings", sidebarLabel: "Settings", icon: Settings },
@@ -330,6 +332,10 @@ export function Layout() {
             <NavLink to="/sector-returns" className="chart-topbar-pill tv-light-nav-link">
               <Crown size={13} />
               <span>Sector Returns</span>
+            </NavLink>
+            <NavLink to="/trading-journal" className="chart-topbar-pill tv-light-nav-link">
+              <BookOpen size={13} />
+              <span>Trading Journal</span>
             </NavLink>
           </nav>
 

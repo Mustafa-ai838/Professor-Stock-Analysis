@@ -11,6 +11,7 @@ const Watchlist = lazy(() => import("./pages/Watchlist").then((m) => ({ default:
 const StockDetail = lazy(() => import("./pages/StockDetail").then((m) => ({ default: m.StockDetail })));
 const SectorAnalysis = lazy(() => import("./pages/SectorAnalysis").then((m) => ({ default: m.SectorAnalysis })));
 const SectorReturns = lazy(() => import("./pages/SectorReturns").then((m) => ({ default: m.SectorReturns })));
+const TradingJournal = lazy(() => import("./pages/TradingJournal").then((m) => ({ default: m.default })));
 const StockAnalysis = lazy(() => import("./pages/StockAnalysis").then((m) => ({ default: m.StockAnalysis })));
 const News = lazy(() => import("./pages/News").then((m) => ({ default: m.News })));
 const Portfolio = lazy(() => import("./pages/Portfolio").then((m) => ({ default: m.Portfolio })));
@@ -68,6 +69,7 @@ export default function App() {
             <Route path="stocks/:symbol" element={<StockDetail />} />
             <Route path="sectors" element={<SectorAnalysis />} />
             <Route path="sector-returns" element={<SectorReturns />} />
+            <Route path="trading-journal" element={<TradingJournal />} />
             <Route path="stock-analysis" element={<StockAnalysis />} />
             <Route path="news" element={<News />} />
             <Route path="portfolio" element={<Protected><Portfolio /></Protected>} />
