@@ -12,6 +12,13 @@ from .user_data import (
     WatchlistGroupItem,
     WatchlistStock,
 )
+from .journal import (
+    JournalChartImage,
+    JournalMistake,
+    JournalOption,
+    JournalSettings,
+    JournalTrade,
+)
 
 __all__ = [
     "HistoricalPrice",
@@ -31,4 +38,9 @@ __all__ = [
     "WatchlistGroup",
     "WatchlistGroupItem",
     "WatchlistStock",
+    "JournalChartImage",
+    "JournalMistake",
+    "JournalOption",
+    "JournalSettings",
+    "JournalTrade",
 ]
