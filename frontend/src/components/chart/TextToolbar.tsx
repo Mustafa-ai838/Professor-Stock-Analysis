@@ -1,6 +1,27 @@
 import type { ChangeEvent } from "react";
 import { Bold, Italic, Lock, Settings, Unlock } from "lucide-react";
-import type { TextAlign, TextAnchor, TextStyle, TextTemplate } from "../../services/chartDrawings";
+
+export type TextAlign = "left" | "center" | "right";
+export type TextAnchor = "top" | "middle" | "bottom";
+export type TextTemplate = "default" | "title" | "note";
+
+export interface TextStyle {
+  fontSize?: number;
+  opacity?: number;
+  bold?: boolean;
+  italic?: boolean;
+  align?: TextAlign;
+  anchor?: TextAnchor;
+  locked?: boolean;
+  background?: string | null;
+  backgroundOpacity?: number;
+  border?: string | null;
+  borderWidth?: number;
+  wrap?: boolean;
+  template?: TextTemplate;
+}
+
+export type ResolvedTextStyle = Required<TextStyle>;
 
 interface TextToolbarProps {
   text: string;
@@ -35,8 +56,8 @@ export function TextToolbar({
   opacity,
   bold,
   italic,
-  align,
-  anchor,
+  align: _align,
+  anchor: _anchor,
   locked,
   background,
   backgroundOpacity,

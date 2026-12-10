@@ -1019,11 +1019,19 @@ def screen(
             saved_tf_raw = load_market_snapshot(db, SNAPSHOT_SCREENER_RAW)
             if saved_tf_raw is not None:
                 hydrate_tf_cache_from_snapshot(saved_tf_raw)
-            payload = provider.screen(filters)
+            payload = (
+                provider.screen(filters, db=db)
+                if "db" in getattr(provider.screen, "__code__", type("", (), {"co_varnames": ()})).co_varnames
+                else provider.screen(filters)
+            )
             raw_snap = export_raw_tf_snapshot()
+            saved_raw_count = len((saved_tf_raw or {}).get("raw") or {})
+            new_raw_count = len((raw_snap or {}).get("raw") or {})
             if raw_snap is not None and (
                 saved_tf_raw is None
+                or saved_tf_raw.get("version") != raw_snap.get("version")
                 or saved_tf_raw.get("session_date") != raw_snap.get("session_date")
+                or new_raw_count > saved_raw_count
             ):
                 save_market_snapshot(
                     db,
@@ -1071,11 +1079,49 @@ def screen(
                 select(HistoricalPrice).where(HistoricalPrice.stock_id == stock.id)
                 .order_by(HistoricalPrice.timestamp)
             ).all()
-            closes = [row.close for row in history_rows]
-            volumes = [row.volume for row in history_rows]
+            closes = [row.close for row in history_rows if row.close and row.close > 0]
+            volumes = [row.volume for row in history_rows if row.close and row.close > 0]
+            adjusted_rows = [
+                {
+                    "timestamp": row.timestamp,
+                    "close": float(row.close),
+                    "volume": int(row.volume or 0),
+                }
+                for row in history_rows
+                if row.close and row.close > 0
+            ]
+            # Adjust historical closes backwards on unadjusted splits (<= -35% drop >= Rs. 5 or >= +120% reverse split >= Rs. 1)
+            for idx_r in range(1, len(adjusted_rows)):
+                prev_c = adjusted_rows[idx_r - 1]["close"]
+                cur_c = adjusted_rows[idx_r]["close"]
+                chg_r = (cur_c - prev_c) / prev_c if prev_c > 0 else 0.0
+                if (prev_c >= 5.0 and chg_r <= -0.35) or (prev_c >= 1.0 and chg_r >= 1.20):
+                    factor = cur_c / prev_c
+                    for j_r in range(idx_r):
+                        adjusted_rows[j_r]["close"] = round(adjusted_rows[j_r]["close"] * factor, 4)
+
+            if stock.price and stock.price > 0 and adjusted_rows:
+                last_dt = adjusted_rows[-1]["timestamp"].date()
+                stock_dt = (stock.updated_at.date() if stock.updated_at else last_dt)
+                if stock_dt == last_dt:
+                    adjusted_rows[-1]["close"] = float(stock.price)
+                elif stock.updated_at and stock_dt > last_dt:
+                    adjusted_rows.append({"timestamp": stock.updated_at, "close": float(stock.price), "volume": int(stock.volume or 0)})
+
+            closes = [r["close"] for r in adjusted_rows]
+            volumes = [r["volume"] for r in adjusted_rows]
+
+            class _CloseRow:
+                __slots__ = ("timestamp", "close")
+
+                def __init__(self, ts, cl):
+                    self.timestamp = ts
+                    self.close = cl
+
+            adj_objs = [_CloseRow(r["timestamp"], r["close"]) for r in adjusted_rows]
             daily = _rsi(closes)
-            weekly = _rsi(_period_closes_weekly(history_rows))
-            monthly = _rsi(_period_closes_monthly(history_rows))
+            weekly = _rsi(_period_closes_weekly(adj_objs))
+            monthly = _rsi(_period_closes_monthly(adj_objs))
 
             daily_price = round(stock.price, 2)
             weekly_price = round(sum(closes[-5:]) / len(closes[-5:]), 2) if closes else daily_price
@@ -2749,9 +2795,41 @@ def cron_daily_update(
 
     if isinstance(bundle, dict) and isinstance(bundle.get("stocks"), list):
         try:
-            get_timeframe_metrics_map(bundle["stocks"], blocking=True)
+            db_recent = None
+            try:
+                from ..models import SectorDailyClose
+                from datetime import timedelta as _td
+
+                cutoff_dt = (utc_now().date() - _td(days=45)).strftime("%Y-%m-%d")
+                recent_rows = db.execute(
+                    select(
+                        SectorDailyClose.symbol,
+                        SectorDailyClose.trade_date,
+                        SectorDailyClose.close,
+                        SectorDailyClose.volume,
+                    )
+                    .where(SectorDailyClose.symbol != "KSE100", SectorDailyClose.trade_date >= cutoff_dt)
+                    .order_by(SectorDailyClose.symbol, SectorDailyClose.trade_date)
+                ).all()
+                tmp_recent: dict[str, list[tuple[str, float, int]]] = {}
+                for sym_r, dt_r, cl_r, vol_r in recent_rows:
+                    if cl_r and float(cl_r) > 0:
+                        tmp_recent.setdefault(str(sym_r).upper(), []).append((str(dt_r)[:10], float(cl_r), int(vol_r or 0)))
+                if tmp_recent:
+                    db_recent = tmp_recent
+            except Exception:
+                db_recent = None
+            get_timeframe_metrics_map(bundle["stocks"], blocking=True, db_recent=db_recent)
             raw_snap = export_raw_tf_snapshot()
-            if raw_snap is not None:
+            saved_tf_raw = load_market_snapshot(db, SNAPSHOT_SCREENER_RAW)
+            saved_count = len((saved_tf_raw or {}).get("raw") or {})
+            new_count = len((raw_snap or {}).get("raw") or {})
+            if raw_snap is not None and (
+                saved_tf_raw is None
+                or saved_tf_raw.get("version") != raw_snap.get("version")
+                or saved_tf_raw.get("session_date") != raw_snap.get("session_date")
+                or new_count >= saved_count
+            ):
                 save_market_snapshot(
                     db,
                     SNAPSHOT_SCREENER_RAW,

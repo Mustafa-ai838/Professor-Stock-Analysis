@@ -1,4 +1,4 @@
-﻿"""Backend-only adapter for the documented, delayed PSX Lens REST API."""
+"""Backend-only adapter for the documented, delayed PSX Lens REST API."""
 
 import html as _html_mod
 from html.parser import HTMLParser
@@ -59,6 +59,48 @@ def _market_time(board: dict) -> str | None:
         None,
     )
     return _timestamp(index.get("ts")) if index else None
+
+
+_DEBT_EXACT_SYMBOLS = frozenset({
+    "AGSILSC",
+    "BCEMSTSC",
+    "BIPLSC",
+    "BIPLSC2",
+    "CNERGYSC",
+    "DAWHSC1",
+    "DAWHSC2",
+    "EPCLSC",
+    "HSMPSR",
+    "HUBCSC2",
+    "HUBCSC4",
+    "HUBPHLSC",
+    "KELSC5",
+    "KELSC6",
+    "KFGB1",
+    "MUGHALSC",
+    "PESC2",
+    "TPLSC",
+})
+
+
+def _is_non_equity_instrument(sym: str, name: str = "", sector: str = "") -> bool:
+    """Exclude futures contracts, ETFs, TFCs, Sukuks, preference/rights shares, and govt debt."""
+    s = sym.upper().strip()
+    n = (name or "").lower()
+    sec = (sector or "").lower()
+    if not s or "-" in s:
+        return True
+    if s.endswith(("ETF", "CPS", "PRS")) or "etf" in sec or "preference" in n:
+        return True
+    if re.match(r"^P\d{2}[A-Z]{2,4}\d{5,}", s):
+        return True
+    if "TFC" in s or "term finance" in n or "sukuk" in n or "ijara" in n or "bond" in sec or "debt" in sec:
+        return True
+    if s in _DEBT_EXACT_SYMBOLS:
+        return True
+    if not sec and s.endswith(("SC", "SC2", "SC3", "SC4", "SC5")):
+        return True
+    return False
 
 
 class PSXLensProviderAdapter:
@@ -223,16 +265,20 @@ class PSXLensProviderAdapter:
                 "change_pct": round(change_pct, 2),
             }
 
-        # ---- stock rows via HTMLParser (handles positive, negative '-0.33', zero, etc.) ----
+        # ---- stock rows via HTMLParser (handles positive, negative '-0.33', zero, and sector headings) ----
         class _PSXTableParser(HTMLParser):
             def __init__(self) -> None:
                 super().__init__()
                 self.in_tr = False
                 self.in_td = False
+                self.in_th = False
+                self.th_colspan = False
                 self.current_sym: str | None = None
+                self.current_sector: str | None = None
                 self.cells: list[str] = []
                 self.cell_buf: list[str] = []
-                self.rows: list[tuple[str, list[str]]] = []
+                self.th_buf: list[str] = []
+                self.rows: list[tuple[str, list[str], str | None]] = []
 
             def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
                 t = tag.lower()
@@ -240,6 +286,10 @@ class PSXLensProviderAdapter:
                     self.in_tr = True
                     self.current_sym = None
                     self.cells = []
+                elif t == "th":
+                    self.in_th = True
+                    self.th_buf = []
+                    self.th_colspan = any(k.lower() == "colspan" for k, _ in attrs)
                 elif t == "td" and self.in_tr:
                     self.in_td = True
                     self.cell_buf = []
@@ -250,23 +300,32 @@ class PSXLensProviderAdapter:
             def handle_data(self, data: str) -> None:
                 if self.in_td:
                     self.cell_buf.append(data)
+                elif self.in_th and self.th_colspan:
+                    self.th_buf.append(data)
 
             def handle_endtag(self, tag: str) -> None:
                 t = tag.lower()
                 if t == "td" and self.in_td:
                     self.in_td = False
                     self.cells.append("".join(self.cell_buf).strip())
+                elif t == "th" and self.in_th:
+                    self.in_th = False
+                    if self.th_colspan:
+                        sec = " ".join("".join(self.th_buf).split()).strip()
+                        if sec and sec.lower() not in {"no data found!", "indices"}:
+                            self.current_sector = sec
+                    self.th_colspan = False
                 elif t == "tr" and self.in_tr:
                     self.in_tr = False
                     if self.current_sym and len(self.cells) >= 8:
-                        self.rows.append((self.current_sym, self.cells))
+                        self.rows.append((self.current_sym, self.cells, self.current_sector))
 
         parser = _PSXTableParser()
         parser.feed(raw)
 
         row_ts = source_timestamp or fetched_at
         quotes: dict[str, dict] = {}
-        for sym, cells in parser.rows:
+        for sym, cells, sec_name in parser.rows:
             # cells = [Name, LDCP, Open, High, Low, Current, Change, Volume]
             ldcp = _n(cells[1])
             open_ = _n(cells[2])
@@ -288,6 +347,8 @@ class PSXLensProviderAdapter:
                     change_pct = round((change_raw / ref) * 100, 2)
             quotes[sym] = {
                 "symbol": sym,
+                "name": cells[0].strip() if cells[0].strip() else sym,
+                "sector": sec_name,
                 "price": round(current, 2),
                 "previous_close": round(ldcp, 2) if ldcp is not None else None,
                 "open": round(open_, 2) if open_ is not None else None,
@@ -311,11 +372,19 @@ class PSXLensProviderAdapter:
     _psx_live_lock = threading.Lock()
     _psx_live_memo: tuple[float, str, dict | None] | None = None
 
-    def _psx_live_summary(self) -> dict | None:
-        """
-        Fetch the live psx.com.pk market summary page fresh on every refresh cycle.
-        Coalesces concurrent page-load calls (5s open / 300s closed) and enforces 6s timeout so Vercel never 504s.
-        """
+    @staticmethod
+    def _latest_started_trading_day(now_pkt: datetime, open_time: str = "09:30") -> str:
+        """Return today's date only after market open on a weekday; otherwise previous trading weekday."""
+        d = now_pkt.date()
+        open_hh, open_mm = (int(x) for x in open_time.split(":"))
+        if d.weekday() >= 5 or (now_pkt.hour, now_pkt.minute) < (open_hh, open_mm):
+            d -= timedelta(days=1)
+        while d.weekday() >= 5:
+            d -= timedelta(days=1)
+        return d.strftime("%Y-%m-%d")
+
+    def _psx_summary_cached(self) -> dict | None:
+        """Fetch latest psx.com.pk market summary (cached 5s open / 300s closed) with honest session_date."""
         if not isinstance(self._http, ProviderHttpClient):
             return None
         try:
@@ -334,19 +403,36 @@ class PSXLensProviderAdapter:
                 if memo is not None and memo[1] == today_pkt and (now_mono - memo[0]) < ttl:
                     return memo[2]
 
-                fetched_at = datetime.now(_PKT).replace(microsecond=0).isoformat()
-                resp = self._http._client.get(
-                    "https://www.psx.com.pk/market-summary/",
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)",
-                        "Cache-Control": "no-cache, no-store",
-                        "Pragma": "no-cache",
-                    },
-                    timeout=6,
-                )
-                resp.raise_for_status()
-                parsed = self._parse_psx_summary_html(resp.text, today_pkt, fetched_at)
-                result = parsed if (parsed.get("quotes") and parsed.get("session_date") == today_pkt) else None
+                fetched_at = now_pkt.replace(microsecond=0).isoformat()
+                resp = None
+                for _attempt in range(2):
+                    try:
+                        resp = self._http._client.get(
+                            "https://www.psx.com.pk/market-summary/",
+                            headers={
+                                "User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)",
+                                "Cache-Control": "no-cache, no-store",
+                                "Pragma": "no-cache",
+                            },
+                            timeout=12,
+                        )
+                        resp.raise_for_status()
+                        break
+                    except Exception:
+                        resp = None
+                        if _attempt == 1:
+                            raise
+                        time.sleep(0.25)
+                if resp is None:
+                    return None
+                expected_session = self._latest_started_trading_day(now_pkt, self._config.market_open_time)
+                parsed = self._parse_psx_summary_html(resp.text, expected_session, fetched_at)
+                if parsed.get("quotes") and parsed.get("session_date") and parsed["session_date"] > expected_session:
+                    # Before market open or on weekends, PSX page prints server clock date on prior close prices
+                    parsed["session_date"] = expected_session
+                    for q in parsed["quotes"].values():
+                        q["last_traded"] = expected_session
+                result = parsed if parsed.get("quotes") else None
                 self.__class__._psx_live_memo = (time.monotonic(), today_pkt, result)
                 return result
         except Exception:
@@ -354,6 +440,18 @@ class PSXLensProviderAdapter:
             if memo is not None and memo[1] == datetime.now(_PKT).strftime("%Y-%m-%d"):
                 return memo[2]
             return None
+
+    def _psx_live_summary(self) -> dict | None:
+        """Return live psx.com.pk summary only when its session_date matches today's opened PSX session."""
+        parsed = self._psx_summary_cached()
+        if not parsed:
+            return None
+        now_pkt = datetime.now(_PKT)
+        today_pkt = now_pkt.strftime("%Y-%m-%d")
+        expected_session = self._latest_started_trading_day(now_pkt, self._config.market_open_time)
+        if parsed.get("session_date") == today_pkt and expected_session == today_pkt:
+            return parsed
+        return None
 
     def _apply_live_overlay_to_quote(self, quote_dict: dict, live: dict | None) -> dict:
         """Merge live PSX quote data onto a PSX Lens quote dict (non-destructive copy)."""
@@ -465,6 +563,8 @@ class PSXLensProviderAdapter:
         screener: dict,
         last_updated: str | None,
         quotes_payload: dict | None = None,
+        psx_summary: dict | None = None,
+        baseline_quotes: dict | None = None,
     ) -> list[dict]:
         market_rows = cls._market_rows(summary)
         matches = screener.get("matches")
@@ -477,6 +577,14 @@ class PSXLensProviderAdapter:
                 if isinstance(q, dict) and isinstance(q.get("symbol"), str):
                     quote_rows[q["symbol"].upper()] = q
 
+        psx_quotes: dict[str, dict] = (
+            psx_summary.get("quotes", {})
+            if isinstance(psx_summary, dict) and isinstance(psx_summary.get("quotes"), dict)
+            else {}
+        )
+        base_q_map: dict[str, dict] = baseline_quotes if isinstance(baseline_quotes, dict) else {}
+        recent_cutoff = (datetime.now(_PKT).date() - timedelta(days=14)).strftime("%Y-%m-%d")
+
         normalized: list[dict] = []
         seen: set[str] = set()
         for item in matches:
@@ -488,16 +596,60 @@ class PSXLensProviderAdapter:
             symbol = symbol.upper()
             market = market_rows.get(symbol, {})
             q_row = quote_rows.get(symbol, {})
-            price = _number(market.get("close"))
-            if price is None:
-                price = _number(item.get("price"))
-            change_pct = _number(market.get("change_pct"))
+            pq = psx_quotes.get(symbol, {})
+            bq = base_q_map.get(symbol, {})
+
+            sector_val = item.get("sector") or market.get("sector") or pq.get("sector") or "Unknown"
+            if _is_non_equity_instrument(symbol, item.get("name", ""), "" if sector_val == "Unknown" else str(sector_val)):
+                continue
+
+            # Prefer live/latest PSX summary whenever it has a newer session date or when PSX Lens omits price
+            psx_price = _number(pq.get("price"))
+            psx_lt = str(pq.get("last_traded") or "")[:10]
+            mkt_price = _number(market.get("close"))
+            item_price = _number(item.get("price"))
+            item_lt = str(item.get("last_traded") or "")[:10]
+            q_price = _number(q_row.get("price"))
+            q_lt = str(q_row.get("last_traded") or "")[:10]
+            base_price = _number(bq.get("price"))
+            b_lt = str(bq.get("last_traded") or "")[:10]
+
+            prefer_psx = bool(psx_price is not None and psx_price > 0 and psx_lt and (not item_lt or psx_lt > item_lt))
+            prefer_base = bool(not prefer_psx and base_price is not None and base_price > 0 and b_lt >= recent_cutoff and (not item_lt or b_lt > item_lt))
+            if prefer_psx:
+                price = psx_price
+            elif prefer_base:
+                price = base_price
+            else:
+                price = mkt_price if mkt_price is not None else item_price
+                if price is None:
+                    price = q_price
+                if price is None:
+                    price = psx_price
+                if price is None and base_price is not None and b_lt >= recent_cutoff:
+                    price = base_price
+
+            change_pct = _number(pq.get("change_pct")) if prefer_psx else (_number(bq.get("change_pct")) if prefer_base else _number(market.get("change_pct")))
             if change_pct is None:
                 change_pct = _number(item.get("daily_change_pct"))
             if change_pct is None:
                 change_pct = _number(item.get("change_pct"))
+            if change_pct is None:
+                change_pct = _number(q_row.get("change_pct"))
+            if change_pct is None:
+                change_pct = _number(pq.get("change_pct"))
+            if change_pct is None:
+                change_pct = _number(bq.get("change_pct"))
             if change_pct is None and price is not None and price > 0:
-                prev_cl = _number(market.get("ldcp")) or _number(item.get("previous_close")) or _number(q_row.get("previous_close"))
+                prev_cl = (
+                    (_number(pq.get("previous_close")) if prefer_psx else None)
+                    or (_number(bq.get("previous_close")) if prefer_base else None)
+                    or _number(market.get("ldcp"))
+                    or _number(item.get("previous_close"))
+                    or _number(q_row.get("previous_close"))
+                    or _number(pq.get("previous_close"))
+                    or _number(bq.get("previous_close"))
+                )
                 if prev_cl and prev_cl > 0:
                     change_pct = round(((price - prev_cl) / prev_cl) * 100.0, 2)
                 else:
@@ -518,48 +670,89 @@ class PSXLensProviderAdapter:
             rsi_daily = max(10.0, min(92.0, round(50.0 + change_pct * 3.5 + (pos_52 - 50.0) * 0.25, 1)))
             rsi_weekly = max(15.0, min(88.0, round(50.0 + change_pct * 1.8 + (pos_52 - 50.0) * 0.35, 1)))
             rsi_monthly = max(20.0, min(85.0, round(50.0 + (pos_52 - 50.0) * 0.45, 1)))
-            sector_val = item.get("sector") or market.get("sector") or "Unknown"
+
+            if prefer_psx:
+                resolved_open = _number(pq.get("open")) or _number(market.get("open")) or _number(q_row.get("open"))
+                resolved_high = _number(pq.get("high")) or _number(market.get("high")) or _number(q_row.get("high"))
+                resolved_low = _number(pq.get("low")) or _number(market.get("low")) or _number(q_row.get("low"))
+                resolved_prev = _number(pq.get("previous_close")) or _number(market.get("ldcp")) or _number(item.get("previous_close"))
+                resolved_chg = _number(pq.get("change")) if pq.get("change") is not None else _number(market.get("change"))
+                resolved_vol = _integer(pq.get("volume")) if pq.get("volume") is not None else _integer(market.get("volume"))
+                resolved_lt = psx_lt
+            elif prefer_base:
+                resolved_open = _number(market.get("open")) or _number(q_row.get("open")) or _number(pq.get("open"))
+                resolved_high = _number(market.get("high")) or _number(q_row.get("high")) or _number(pq.get("high"))
+                resolved_low = _number(market.get("low")) or _number(q_row.get("low")) or _number(pq.get("low"))
+                resolved_prev = _number(bq.get("previous_close"))
+                resolved_chg = _number(bq.get("change"))
+                resolved_vol = _integer(bq.get("volume")) if bq.get("volume") is not None else _integer(market.get("volume"))
+                resolved_lt = b_lt
+            else:
+                resolved_open = _number(market.get("open")) or _number(q_row.get("open")) or _number(pq.get("open"))
+                resolved_high = _number(market.get("high")) or _number(q_row.get("high")) or _number(pq.get("high"))
+                resolved_low = _number(market.get("low")) or _number(q_row.get("low")) or _number(pq.get("low"))
+                resolved_prev = (
+                    _number(market.get("ldcp"))
+                    or _number(item.get("previous_close"))
+                    or _number(q_row.get("previous_close"))
+                    or _number(pq.get("previous_close"))
+                    or _number(bq.get("previous_close"))
+                )
+                resolved_chg = _number(market.get("change")) or _number(q_row.get("change")) or _number(pq.get("change")) or _number(bq.get("change"))
+                resolved_vol = _integer(market.get("volume")) if market.get("volume") is not None else (_integer(q_row.get("volume")) if q_row.get("volume") is not None else _integer(pq.get("volume")))
+                resolved_lt = psx_lt if (psx_lt and (not q_lt or psx_lt >= q_lt) and (not item_lt or psx_lt >= item_lt)) else (item_lt or q_lt or bq.get("last_traded"))
+
             normalized.append({
                 "symbol": symbol,
-                "name": item.get("name") or market.get("name") or symbol,
+                "name": item.get("name") or market.get("name") or pq.get("name") or symbol,
                 "sector": sector_val,
                 "gics_sector": gics_sector_for(sector_val),
                 "price": price,
-                "change": _number(market.get("change")),
+                "change": resolved_chg,
                 "change_pct": change_pct,
-                "volume": _integer(market.get("volume")),
+                "volume": resolved_vol,
                 "market_cap": market_cap,
                 "dividend_yield": dividend_yield,
                 "pe_ratio": pe_ratio,
                 "high_52w": high_52,
                 "low_52w": low_52,
-                "open": _number(market.get("open")),
-                "high": _number(market.get("high")),
-                "low": _number(market.get("low")),
-                "previous_close": _number(market.get("ldcp")) or _number(item.get("previous_close")),
+                "open": resolved_open,
+                "high": resolved_high,
+                "low": resolved_low,
+                "previous_close": resolved_prev,
                 "latest_dividend": _number(item.get("trailing_12m_dps")),
                 "dividend_status": item.get("dividend_status"),
                 "ex_dividend": bool(item.get("ex_dividend")),
                 "rsi_daily": rsi_daily,
                 "rsi_weekly": rsi_weekly,
                 "rsi_monthly": rsi_monthly,
-                "last_traded": item.get("last_traded"),
-                "updated_at": last_updated if symbol in market_rows else None,
+                "last_traded": resolved_lt,
+                "updated_at": last_updated if (symbol in market_rows or symbol in psx_quotes) else pq.get("updated_at"),
                 "data_source": cls.source,
             })
 
-        # Include active trading equities omitted from /v1/screener (e.g. PECO, GEM board) while excluding ETFs
-        for symbol, q_row in quote_rows.items():
-            if symbol in seen or symbol.endswith("ETF"):
+        # Include active trading equities omitted from /v1/screener (e.g. GEM board) while excluding futures, ETFs, debt, and pref shares
+        fallback_sources = dict(psx_quotes)
+        for q_sym, q_val in quote_rows.items():
+            if q_val.get("trading_status") == "trading":
+                fallback_sources.setdefault(q_sym, q_val)
+
+        for symbol, f_row in fallback_sources.items():
+            if symbol in seen or _is_non_equity_instrument(symbol, f_row.get("name", ""), f_row.get("sector") or ""):
                 continue
-            if q_row.get("trading_status") != "trading":
+            if symbol in quote_rows and quote_rows[symbol].get("trading_status") != "trading" and symbol not in psx_quotes:
+                continue
+            # Only add extra non-screener symbols if they are active GEM equities or trading listed equities
+            if not symbol.startswith("GEM") and symbol not in quote_rows:
                 continue
             market = market_rows.get(symbol, {})
-            price = _number(market.get("close")) or _number(q_row.get("price"))
+            pq = psx_quotes.get(symbol, {})
+            q_row = quote_rows.get(symbol, {})
+            price = _number(market.get("close")) or _number(q_row.get("price")) or _number(pq.get("price"))
             if price is None or price <= 0:
                 continue
-            prev_cl = _number(market.get("ldcp")) or _number(q_row.get("previous_close")) or _number(q_row.get("ldcp"))
-            change_pct = _number(market.get("change_pct")) or _number(q_row.get("change_pct"))
+            prev_cl = _number(market.get("ldcp")) or _number(q_row.get("previous_close")) or _number(q_row.get("ldcp")) or _number(pq.get("previous_close"))
+            change_pct = _number(market.get("change_pct")) or _number(q_row.get("change_pct")) or _number(pq.get("change_pct"))
             if change_pct is None:
                 change_pct = round(((price - prev_cl) / prev_cl) * 100.0, 2) if prev_cl and prev_cl > 0 else 0.0
             seen.add(symbol)
@@ -568,24 +761,24 @@ class PSXLensProviderAdapter:
             pos_52 = 50.0
             if high_52 and low_52 and high_52 > low_52:
                 pos_52 = max(0.0, min(100.0, ((price - low_52) / (high_52 - low_52)) * 100))
-            gem_sec = market.get("sector") or ("GEM Board" if symbol.startswith("GEM") else "Equities")
+            gem_sec = pq.get("sector") or market.get("sector") or ("GEM Board" if symbol.startswith("GEM") else "Equities")
             normalized.append({
                 "symbol": symbol,
-                "name": market.get("name") or symbol,
+                "name": pq.get("name") or market.get("name") or symbol,
                 "sector": gem_sec,
                 "gics_sector": gics_sector_for(gem_sec),
                 "price": price,
-                "change": _number(market.get("change")) or _number(q_row.get("change")),
+                "change": _number(market.get("change")) or _number(q_row.get("change")) or _number(pq.get("change")),
                 "change_pct": change_pct,
-                "volume": _integer(market.get("volume")) or _integer(q_row.get("volume")),
+                "volume": _integer(market.get("volume")) if market.get("volume") is not None else (_integer(q_row.get("volume")) if q_row.get("volume") is not None else _integer(pq.get("volume"))),
                 "market_cap": None,
                 "dividend_yield": None,
                 "pe_ratio": None,
                 "high_52w": high_52,
                 "low_52w": low_52,
-                "open": _number(market.get("open")) or _number(q_row.get("open")),
-                "high": _number(market.get("high")) or _number(q_row.get("high")),
-                "low": _number(market.get("low")) or _number(q_row.get("low")),
+                "open": _number(market.get("open")) or _number(q_row.get("open")) or _number(pq.get("open")),
+                "high": _number(market.get("high")) or _number(q_row.get("high")) or _number(pq.get("high")),
+                "low": _number(market.get("low")) or _number(q_row.get("low")) or _number(pq.get("low")),
                 "previous_close": prev_cl,
                 "latest_dividend": None,
                 "dividend_status": None,
@@ -593,8 +786,8 @@ class PSXLensProviderAdapter:
                 "rsi_daily": max(10.0, min(92.0, round(50.0 + change_pct * 3.5 + (pos_52 - 50.0) * 0.25, 1))),
                 "rsi_weekly": max(15.0, min(88.0, round(50.0 + change_pct * 1.8 + (pos_52 - 50.0) * 0.35, 1))),
                 "rsi_monthly": max(20.0, min(85.0, round(50.0 + (pos_52 - 50.0) * 0.45, 1))),
-                "last_traded": q_row.get("last_traded"),
-                "updated_at": last_updated if symbol in market_rows else q_row.get("timestamp"),
+                "last_traded": q_row.get("last_traded") or pq.get("last_traded"),
+                "updated_at": last_updated if symbol in market_rows else (pq.get("updated_at") or q_row.get("timestamp")),
                 "data_source": cls.source,
             })
 
@@ -608,8 +801,10 @@ class PSXLensProviderAdapter:
             return None
 
     def _load_bundle(self) -> dict:
+        from .screener_enrichment import get_baseline_latest_quotes
+
         freshness = self.get_freshness()
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=7) as pool:
             f_summary = pool.submit(
                 self._cached_payload,
                 "market-summary",
@@ -647,6 +842,7 @@ class PSXLensProviderAdapter:
             f_screener = pool.submit(self._screener_payload, freshness)
             f_status = pool.submit(self._market_status)
             f_quotes = pool.submit(self._optional_quotes_payload)
+            f_psx = pool.submit(self._psx_summary_cached)
 
             summary, summary_cache = f_summary.result()
             board, board_cache = f_board.result()
@@ -654,9 +850,17 @@ class PSXLensProviderAdapter:
             screener, screener_cache = f_screener.result()
             market_status, status_cache = f_status.result()
             quotes_payload = f_quotes.result()
+            psx_summary = f_psx.result()
 
         last_updated = _market_time(board) or freshness["last_updated"]
-        rows = self._normalize_stocks(summary, screener, last_updated, quotes_payload=quotes_payload)
+        rows = self._normalize_stocks(
+            summary,
+            screener,
+            last_updated,
+            quotes_payload=quotes_payload,
+            psx_summary=psx_summary,
+            baseline_quotes=get_baseline_latest_quotes(),
+        )
         freshness_status = freshness["freshness_status"]
         statuses = {
             summary_cache.cache_status,
@@ -1825,7 +2029,7 @@ class PSXLensProviderAdapter:
             "cache_status": bundle["cache_status"],
         }
 
-    def screen(self, filters: dict) -> dict:
+    def screen(self, filters: dict, db: Any = None) -> dict:
         from .screener_enrichment import enrich_corporate_slice, get_timeframe_metrics_map
 
         bundle = self._market_bundle()
@@ -1840,9 +2044,40 @@ class PSXLensProviderAdapter:
         if timeframe not in {"daily", "weekly", "monthly"}:
             timeframe = "daily"
 
+        db_recent: dict[str, list[tuple[str, float, int]]] | None = None
+        if db is not None:
+            try:
+                from sqlalchemy import select
+                from ..models import SectorDailyClose
+
+                cutoff_dt = (datetime.now(_PKT).date() - timedelta(days=45)).strftime("%Y-%m-%d")
+                rows = db.execute(
+                    select(
+                        SectorDailyClose.symbol,
+                        SectorDailyClose.trade_date,
+                        SectorDailyClose.close,
+                        SectorDailyClose.volume,
+                    )
+                    .where(
+                        SectorDailyClose.symbol != "KSE100",
+                        SectorDailyClose.trade_date >= cutoff_dt,
+                    )
+                    .order_by(SectorDailyClose.symbol, SectorDailyClose.trade_date)
+                ).all()
+                tmp_recent: dict[str, list[tuple[str, float, int]]] = {}
+                for sym_r, dt_r, cl_r, vol_r in rows:
+                    if cl_r and float(cl_r) > 0:
+                        tmp_recent.setdefault(str(sym_r).upper(), []).append(
+                            (str(dt_r)[:10], float(cl_r), int(vol_r or 0))
+                        )
+                if tmp_recent:
+                    db_recent = tmp_recent
+            except Exception:
+                db_recent = None
+
         t_start = time.monotonic()
         with ThreadPoolExecutor(max_workers=2) as screen_pool:
-            f_tf = screen_pool.submit(get_timeframe_metrics_map, base_stocks)
+            f_tf = screen_pool.submit(get_timeframe_metrics_map, base_stocks, True, db_recent)
             f_cal = screen_pool.submit(
                 lambda: self._cached_payload(
                     "calendar-dividends",
@@ -1961,7 +2196,7 @@ class PSXLensProviderAdapter:
         end = start + page_size
         visible_slice = items[start:end] if items[start:end] else items[:page_size]
 
-        cold_elapsed = (time.monotonic() - t_start) > 8.0
+        cold_elapsed = (time.monotonic() - t_start) > 5.0
         corp_map = enrich_corporate_slice(visible_slice, calendar_rows, skip_network=cold_elapsed or page_size > 60)
         for stock in items:
             corp = corp_map.get(stock["symbol"])

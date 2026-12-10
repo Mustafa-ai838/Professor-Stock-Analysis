@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,33 +26,63 @@ _CORP_CACHE_FILE = _CACHE_DIR / ".screener_corp_cache.json"
 
 _TF_TTL_SECONDS = 4 * 3600
 _CORP_TTL_SECONDS = 12 * 3600
-_SERIES_CACHE_VERSION = 2
-_SPLIT_DROP_THRESHOLD = -0.38
+_SERIES_CACHE_VERSION = 4
+_SPLIT_DROP_THRESHOLD = -0.35
+_REVERSE_SPLIT_JUMP_THRESHOLD = 1.20
 
 _tf_lock = threading.RLock()
 _corp_lock = threading.RLock()
 _memory_tf_cache: dict[str, Any] | None = None
 _live_metrics_memo: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
-_eod_long_cache: dict[str, list[tuple[str, float]]] | None = None
+_eod_long_cache: dict[str, list[tuple[str, float, int]]] | None = None
+_baseline_last_date: str | None = None
+_iso_week_cache: dict[str, tuple[int, int]] = {}
 _memory_corp_cache: dict[str, dict[str, Any]] | None = None
 _warm_started = False
 
 
-def _load_long_eod_stocks() -> dict[str, list[tuple[str, float]]]:
-    global _eod_long_cache
+def _load_long_eod_stocks() -> dict[str, list[tuple[str, float, int]]]:
+    global _eod_long_cache, _baseline_last_date
     if _eod_long_cache is not None:
         return _eod_long_cache
-    data_path = Path(__file__).resolve().parents[1] / "data" / "sector_history_eod.json"
-    loaded: dict[str, list[tuple[str, float]]] = {}
+    loaded: dict[str, list[tuple[str, float, int]]] = {}
+    data_dir = Path(__file__).resolve().parents[1] / "data"
+
+    baseline_gz = data_dir / "screener_eod_baseline.json.gz"
+    try:
+        if baseline_gz.exists():
+            with gzip.open(baseline_gz, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8"))
+            _baseline_last_date = str(doc.get("last_date") or "")[:10] or None
+            raw_b = doc.get("stocks", {})
+            if isinstance(raw_b, dict):
+                for sym, bars in raw_b.items():
+                    if isinstance(bars, list):
+                        loaded[sym.upper()] = [
+                            (
+                                str(b[0])[:10],
+                                round(float(b[1]), 4),
+                                max(0, int(b[2])) if len(b) >= 3 and b[2] is not None else 0,
+                            )
+                            for b in bars
+                            if isinstance(b, (list, tuple)) and len(b) >= 2 and float(b[1]) > 0
+                        ]
+    except Exception as exc:
+        logger.debug("Could not load screener baseline EOD history: %s", exc)
+
+    data_path = data_dir / "sector_history_eod.json"
     try:
         if data_path.exists():
             raw = json.loads(data_path.read_text(encoding="utf-8")).get("stocks", {})
             if isinstance(raw, dict):
                 for sym, info in raw.items():
+                    sym_u = sym.upper()
+                    if sym_u in loaded and len(loaded[sym_u]) >= 200:
+                        continue
                     bars = info.get("bars") if isinstance(info, dict) else None
                     if isinstance(bars, list):
-                        loaded[sym.upper()] = [
-                            (str(b[0])[:10], round(float(b[1]), 4))
+                        loaded[sym_u] = [
+                            (str(b[0])[:10], round(float(b[1]), 4), 0)
                             for b in bars
                             if isinstance(b, (list, tuple)) and len(b) >= 2 and float(b[1]) > 0
                         ]
@@ -61,8 +92,30 @@ def _load_long_eod_stocks() -> dict[str, list[tuple[str, float]]]:
     return _eod_long_cache
 
 
+def get_baseline_latest_quotes() -> dict[str, dict[str, Any]]:
+    """Return latest EOD close, previous close, change_pct, and last_traded date per baseline symbol."""
+    long_map = _load_long_eod_stocks()
+    out: dict[str, dict[str, Any]] = {}
+    for sym, bars in long_map.items():
+        if not bars:
+            continue
+        last_dt, last_cl, last_vol = bars[-1]
+        prev_cl = bars[-2][1] if len(bars) >= 2 else last_cl
+        chg = round(last_cl - prev_cl, 2) if len(bars) >= 2 else 0.0
+        chg_pct = round(((last_cl - prev_cl) / prev_cl) * 100.0, 2) if prev_cl > 0 else 0.0
+        out[sym] = {
+            "price": round(last_cl, 2) if last_cl >= 10 else round(last_cl, 4),
+            "previous_close": round(prev_cl, 2) if prev_cl >= 10 else round(prev_cl, 4),
+            "change": chg,
+            "change_pct": chg_pct,
+            "volume": last_vol if last_vol > 0 else None,
+            "last_traded": last_dt,
+        }
+    return out
+
+
 def _adjust_series_splits(cleaned: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Adjust out unadjusted splits/bonuses (>= 38% single-day close drop) backwards."""
+    """Adjust out unadjusted splits/large bonus drops (<= -35%) and reverse splits (>= +120%) backwards."""
     if len(cleaned) < 2:
         return cleaned
     for idx in range(1, len(cleaned)):
@@ -70,7 +123,10 @@ def _adjust_series_splits(cleaned: list[dict[str, Any]]) -> list[dict[str, Any]]
         cur_close = cleaned[idx]["close"]
         if prev_close <= 0:
             continue
-        if (cur_close - prev_close) / prev_close <= _SPLIT_DROP_THRESHOLD:
+        chg = (cur_close - prev_close) / prev_close
+        is_forward_split = prev_close >= 5.0 and chg <= _SPLIT_DROP_THRESHOLD
+        is_reverse_split = prev_close >= 1.0 and chg >= _REVERSE_SPLIT_JUMP_THRESHOLD
+        if is_forward_split or is_reverse_split:
             factor = cur_close / prev_close
             for j in range(idx):
                 cleaned[j]["close"] = round(cleaned[j]["close"] * factor, 4)
@@ -109,6 +165,12 @@ def _client(timeout_sec: float = 12.0, max_conn: int = 24) -> httpx.Client:
 
 def _prepare_cleaned_bars(symbol: str | None, bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normalize remote daily bars, prepend 12Y EOD history when available, and adjust splits."""
+    if not bars and symbol:
+        long_bars = _load_long_eod_stocks().get(symbol.upper())
+        if long_bars:
+            return [{"date": dt, "close": cl, "volume": vol} for dt, cl, vol in long_bars]
+        return []
+
     by_date: dict[str, dict[str, Any]] = {}
     for point in bars:
         if isinstance(point, dict):
@@ -138,7 +200,7 @@ def _prepare_cleaned_bars(symbol: str | None, bars: list[dict[str, Any]]) -> lis
                 first_remote = min(by_date)
                 overlaps = [
                     by_date[dt]["close"] / cl
-                    for dt, cl in long_bars
+                    for dt, cl, _ in long_bars
                     if dt in by_date and cl > 0
                 ]
                 if overlaps:
@@ -148,13 +210,15 @@ def _prepare_cleaned_bars(symbol: str | None, bars: list[dict[str, Any]]) -> lis
                         scale = ratio
             else:
                 first_remote = "9999-12-31"
-            for dt, cl in long_bars:
-                if dt < first_remote and dt not in by_date:
+            for dt, cl, vol in long_bars:
+                if dt not in by_date:
                     by_date[dt] = {
                         "date": dt,
                         "close": round(cl * scale, 4),
-                        "volume": 0,
+                        "volume": vol,
                     }
+                elif by_date[dt]["volume"] == 0 and vol > 0:
+                    by_date[dt]["volume"] = vol
 
     cleaned = [by_date[d] for d in sorted(by_date)]
     return _adjust_series_splits(cleaned)
@@ -219,11 +283,15 @@ def _compute_symbol_timeframes(
     weekly_map: dict[tuple[int, int], float] = {}
     weekly_order: list[tuple[int, int]] = []
     for bar in cleaned:
-        try:
-            iso = datetime.strptime(bar["date"], "%Y-%m-%d").isocalendar()
-            key = (iso.year, iso.week)
-        except ValueError:
-            continue
+        dt_s = bar["date"]
+        key = _iso_week_cache.get(dt_s)
+        if key is None:
+            try:
+                iso = date.fromisoformat(dt_s).isocalendar()
+                key = (iso.year, iso.week)
+                _iso_week_cache[dt_s] = key
+            except ValueError:
+                continue
         if key not in weekly_map:
             weekly_order.append(key)
         weekly_map[key] = bar["close"]
@@ -328,12 +396,33 @@ def _apply_live_metrics(
     return out
 
 
+def _compact_raw_tail(bars: list[dict[str, Any]], cutoff: str | None = None) -> list[list[Any]]:
+    compact: list[list[Any]] = []
+    for pt in bars:
+        if isinstance(pt, dict):
+            dt = str(pt.get("date") or "")[:10]
+            cl = _number(pt.get("close"))
+            vol = max(0, _integer(pt.get("volume")) or 0)
+        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            dt = str(pt[0])[:10]
+            cl = _number(pt[1])
+            vol = max(0, (_integer(pt[2]) if len(pt) >= 3 else 0) or 0)
+        else:
+            continue
+        if len(dt) != 10 or cl is None or cl <= 0:
+            continue
+        if cutoff and dt < cutoff:
+            continue
+        compact.append([dt, round(cl, 4), vol])
+    return compact
+
+
 def export_raw_tf_snapshot() -> dict[str, Any] | None:
-    """Return compact session raw OHLCV series cache if populated for DB persistence."""
+    """Return compact session recent OHLCV delta cache if populated for DB persistence."""
     with _tf_lock:
         if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION:
             raw = _memory_tf_cache.get("raw")
-            if isinstance(raw, dict) and len(raw) >= 100:
+            if isinstance(raw, dict) and raw:
                 return {
                     "version": _SERIES_CACHE_VERSION,
                     "fetched_at": _memory_tf_cache.get("fetched_at"),
@@ -341,30 +430,33 @@ def export_raw_tf_snapshot() -> dict[str, Any] | None:
                     "raw": raw,
                 }
         disk = _read_disk_json(_TF_CACHE_FILE)
-        if disk and disk.get("version") == _SERIES_CACHE_VERSION and isinstance(disk.get("raw"), dict) and len(disk["raw"]) >= 100:
+        if disk and disk.get("version") == _SERIES_CACHE_VERSION and isinstance(disk.get("raw"), dict) and disk["raw"]:
             return disk
     return None
 
 
 def hydrate_tf_cache_from_snapshot(snapshot: dict[str, Any] | None) -> bool:
-    """Warm memory timeframe cache from a DB MarketSnapshot so cold Vercel containers avoid 30s timeouts."""
+    """Warm memory timeframe cache from a DB MarketSnapshot so cold Vercel containers avoid timeouts."""
     global _memory_tf_cache
     if not isinstance(snapshot, dict) or snapshot.get("version") != _SERIES_CACHE_VERSION:
         return False
     raw = snapshot.get("raw")
-    if not isinstance(raw, dict) or len(raw) < 100:
+    if not isinstance(raw, dict):
         return False
+    long_map = _load_long_eod_stocks()
     today = _pkt_today()
     now = time.time()
     fetched_at = float(snapshot.get("fetched_at") or 0)
     with _tf_lock:
         if _memory_tf_cache is not None and isinstance(_memory_tf_cache.get("series"), dict) and len(_memory_tf_cache["series"]) >= 100:
             return True
+        all_syms = set(raw.keys()) | set(long_map.keys())
         rebuilt = {
-            sym.upper(): _prepare_cleaned_bars(sym, pts)
-            for sym, pts in raw.items()
-            if isinstance(sym, str) and pts
+            sym.upper(): _prepare_cleaned_bars(sym.upper(), raw.get(sym, []))
+            for sym in all_syms
+            if isinstance(sym, str)
         }
+        rebuilt = {s: b for s, b in rebuilt.items() if b}
         if not rebuilt:
             return False
         _memory_tf_cache = {
@@ -378,14 +470,37 @@ def hydrate_tf_cache_from_snapshot(snapshot: dict[str, Any] | None) -> bool:
         return True
 
 
-def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = True) -> dict[str, dict[str, Any]]:
-    """Return live timeframe metrics per symbol, caching multi-year history once per session."""
+def _recent_closed_target_date(now_pkt: datetime) -> str:
+    """Return latest calendar day (YYYY-MM-DD) for which an EOD close may exist prior to today's close."""
+    d = now_pkt.date()
+    if (now_pkt.hour, now_pkt.minute) < (15, 30):
+        d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
+def get_timeframe_metrics_map(
+    stocks: list[dict[str, Any]],
+    blocking: bool = True,
+    db_recent: dict[str, list[tuple[str, float, int]]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return live timeframe metrics per symbol using multi-year baseline, DB closes, and fast tail catch-up."""
     global _memory_tf_cache
     now = time.time()
-    today = _pkt_today()
+    now_pkt = datetime.now(_PKT)
+    today = now_pkt.strftime("%Y-%m-%d")
+    target_eod_dt = _recent_closed_target_date(now_pkt)
     by_sym = {s["symbol"].upper(): s for s in stocks if isinstance(s.get("symbol"), str)}
     if not by_sym:
         return {}
+
+    long_map = _load_long_eod_stocks()
+    tail_cutoff = (
+        (datetime.strptime(_baseline_last_date, "%Y-%m-%d") - timedelta(days=15)).strftime("%Y-%m-%d")
+        if _baseline_last_date
+        else None
+    )
 
     with _tf_lock:
         if _memory_tf_cache is None:
@@ -401,91 +516,159 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
                     }
                     _memory_tf_cache = {**disk, "series": rebuilt}
 
-        cache_ok = (
+        raw_cache: dict[str, Any] = (
+            dict(_memory_tf_cache.get("raw", {}))
+            if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION
+            else {}
+        )
+        series_map: dict[str, list[dict[str, Any]]] = (
+            dict(_memory_tf_cache.get("series", {}))
+            if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION
+            else {}
+        )
+
+        # Fold in any newer DB daily closes passed from the request session
+        if db_recent:
+            for sym, db_pts in db_recent.items():
+                sym_u = sym.upper()
+                if sym_u not in by_sym or not db_pts:
+                    continue
+                existing_raw = list(raw_cache.get(sym_u) or [])
+                by_d = {str(p[0])[:10]: p for p in existing_raw if isinstance(p, (list, tuple)) and len(p) >= 2}
+                changed = False
+                for dt_s, cl_v, vol_v in db_pts:
+                    dt_k = str(dt_s)[:10]
+                    cur_v = int(by_d[dt_k][2]) if dt_k in by_d and len(by_d[dt_k]) >= 3 else 0
+                    if dt_k not in by_d or abs(float(by_d[dt_k][1]) - float(cl_v)) > 1e-3 or (vol_v and cur_v == 0):
+                        by_d[dt_k] = [dt_k, round(float(cl_v), 4), max(0, int(vol_v or cur_v or 0))]
+                        changed = True
+                if changed:
+                    raw_cache[sym_u] = [by_d[k] for k in sorted(by_d)]
+                    series_map[sym_u] = _prepare_cleaned_bars(sym_u, raw_cache[sym_u])
+
+        # Ensure every stock with baseline history is immediately populated in series_map
+        for sym in by_sym:
+            if sym not in series_map and (sym in long_map or sym in raw_cache):
+                cleaned = _prepare_cleaned_bars(sym, raw_cache.get(sym, []))
+                if cleaned:
+                    series_map[sym] = cleaned
+
+        cache_fresh = (
             _memory_tf_cache is not None
             and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION
             and (now - float(_memory_tf_cache.get("fetched_at", 0))) < _TF_TTL_SECONDS
             and _memory_tf_cache.get("session_date") == today
         )
-        if cache_ok and _memory_tf_cache is not None:
-            series_map: dict[str, list[dict[str, Any]]] = _memory_tf_cache["series"]
-            missing_syms = [s for s in by_sym if s not in series_map]
-            if not missing_syms:
-                return _apply_live_metrics(by_sym, series_map)
 
-        if not blocking and _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
-            return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
+        # Determine which symbols genuinely need an HTTP catch-up vs already covered through prev closed EOD!
+        target_eod_date = datetime.strptime(target_eod_dt, "%Y-%m-%d").date()
+        need_short_fetch: list[str] = []
+        need_deep_fetch: list[str] = []
+        max_gap_days = 0
+        for sym, stk in by_sym.items():
+            ser = series_map.get(sym)
+            stock_lt = str(stk.get("last_traded") or "")[:10]
+            if not ser:
+                need_deep_fetch.append(sym)
+                continue
+            last_ser_dt = ser[-1]["date"]
+            # If the symbol comes from our curated multi-year baseline, it already captures all history through _baseline_last_date
+            effective_covered_dt = max(last_ser_dt, _baseline_last_date) if (_baseline_last_date and sym in long_map) else last_ser_dt
+            if db_recent and sym in db_recent and db_recent[sym]:
+                effective_covered_dt = max(effective_covered_dt, db_recent[sym][-1][0])
+            if effective_covered_dt >= target_eod_dt:
+                continue
+            if stock_lt and effective_covered_dt >= stock_lt:
+                continue
+            try:
+                gap = (target_eod_date - datetime.strptime(effective_covered_dt, "%Y-%m-%d").date()).days
+            except ValueError:
+                gap = 999
+            if gap > 2 or (not cache_fresh and effective_covered_dt < target_eod_dt and not stock_lt):
+                if len(ser) < 60:
+                    need_deep_fetch.append(sym)
+                else:
+                    need_short_fetch.append(sym)
+                    max_gap_days = max(max_gap_days, gap)
 
-        symbols = list(by_sym.keys())
-        # PSX Lens /v1/prices rejects >25 unique symbols per request with 400
-        chunks = [symbols[i:i + 25] for i in range(0, len(symbols), 25)]
+        if not blocking or (not need_short_fetch and not need_deep_fetch and (cache_fresh or series_map)):
+            if _memory_tf_cache is None and series_map:
+                _memory_tf_cache = {
+                    "version": _SERIES_CACHE_VERSION,
+                    "fetched_at": now,
+                    "session_date": today,
+                    "raw": raw_cache,
+                    "series": series_map,
+                }
+            return _apply_live_metrics(by_sym, series_map)
+
         bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
+        fetch_groups: list[tuple[list[str], int]] = []
+        if need_deep_fetch:
+            fetch_groups.append((need_deep_fetch, 500))
+        if need_short_fetch:
+            tail_limit = min(500, max(20, max_gap_days + 18))
+            fetch_groups.append((need_short_fetch, tail_limit))
 
-        try:
-            with _client(timeout_sec=14.0, max_conn=24) as client:
-                def fetch_chunk(chunk: list[str]) -> dict[str, Any]:
-                    for attempt in range(2):
-                        try:
-                            resp = client.get(
-                                "/v1/prices",
-                                params={"symbols": ",".join(chunk), "limit": 500},
-                            )
-                            resp.raise_for_status()
-                            return resp.json()
-                        except Exception:
-                            if attempt == 1:
-                                return {}
-                            time.sleep(0.15)
-                    return {}
+        if fetch_groups:
+            try:
+                with _client(timeout_sec=8.0, max_conn=12) as client:
+                    def fetch_chunk(chunk: list[str], lim: int) -> dict[str, Any]:
+                        for attempt in range(2):
+                            try:
+                                resp = client.get(
+                                    "/v1/prices",
+                                    params={"symbols": ",".join(chunk), "limit": lim},
+                                )
+                                resp.raise_for_status()
+                                return resp.json()
+                            except Exception:
+                                if attempt == 1:
+                                    return {}
+                                time.sleep(0.15)
+                        return {}
 
-                pool = ThreadPoolExecutor(max_workers=12)
-                futures = [pool.submit(fetch_chunk, chunk) for chunk in chunks]
-                try:
-                    for fut in as_completed(futures, timeout=16.0):
-                        payload = fut.result()
-                        data_map = payload.get("data") if isinstance(payload, dict) else None
-                        if not isinstance(data_map, dict):
-                            continue
-                        for sym, item in data_map.items():
-                            if isinstance(item, dict) and isinstance(item.get("data"), list):
-                                bars_by_symbol[sym.upper()] = item["data"]
-                except TimeoutError:
-                    logger.warning("Screener batched price enrichment hit 12s deadline (%d symbols loaded).", len(bars_by_symbol))
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
-        except Exception as exc:
-            logger.warning("Screener batched price enrichment fell back cleanly: %s", exc)
-            if _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
-                return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
-            return {}
-
-        if not bars_by_symbol and _memory_tf_cache and isinstance(_memory_tf_cache.get("series"), dict):
-            return _apply_live_metrics(by_sym, _memory_tf_cache["series"])
-
-        # Keep compact [date, close, vol] tuples in disk/memory cache while stitching 12Y EOD in memory
-        raw_cache = dict(_memory_tf_cache.get("raw", {})) if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION else {}
-        series_map: dict[str, list[dict[str, Any]]] = dict(_memory_tf_cache.get("series", {})) if _memory_tf_cache and _memory_tf_cache.get("version") == _SERIES_CACHE_VERSION else {}
+                    pool = ThreadPoolExecutor(max_workers=4)
+                    futures = [
+                        pool.submit(fetch_chunk, sym_grp[i:i + 25], lim)
+                        for sym_grp, lim in fetch_groups
+                        for i in range(0, len(sym_grp), 25)
+                    ]
+                    try:
+                        for fut in as_completed(futures, timeout=10.0):
+                            payload = fut.result()
+                            data_map = payload.get("data") if isinstance(payload, dict) else None
+                            if not isinstance(data_map, dict):
+                                continue
+                            for sym, item in data_map.items():
+                                if isinstance(item, dict) and isinstance(item.get("data"), list):
+                                    bars_by_symbol[sym.upper()] = item["data"]
+                    except TimeoutError:
+                        logger.warning("Screener batched price enrichment hit 10s deadline (%d symbols loaded).", len(bars_by_symbol))
+                    finally:
+                        pool.shutdown(wait=False, cancel_futures=True)
+            except Exception as exc:
+                logger.warning("Screener batched price enrichment fell back cleanly to baseline: %s", exc)
 
         for sym in by_sym:
             raw_bars = bars_by_symbol.get(sym)
             if raw_bars is None and sym in series_map:
                 continue
-            compact: list[list[Any]] = []
-            for pt in raw_bars or []:
-                if not isinstance(pt, dict):
-                    continue
-                dt = pt.get("date")
-                cl = _number(pt.get("close"))
-                if not isinstance(dt, str) or cl is None or cl <= 0:
-                    continue
-                compact.append([dt[:10], round(cl, 4), max(0, _integer(pt.get("volume")) or 0)])
+            compact = _compact_raw_tail(raw_bars or [], cutoff=(tail_cutoff if sym in long_map else None))
             if compact:
-                raw_cache[sym] = compact
+                existing_r = raw_cache.get(sym)
+                if isinstance(existing_r, list) and existing_r and tail_cutoff and sym in long_map:
+                    merged_r = {str(p[0])[:10]: p for p in existing_r if isinstance(p, (list, tuple)) and len(p) >= 2}
+                    for p in compact:
+                        merged_r[p[0]] = p
+                    raw_cache[sym] = [merged_r[k] for k in sorted(merged_r) if k >= tail_cutoff]
+                else:
+                    raw_cache[sym] = compact
             cleaned = _prepare_cleaned_bars(sym, raw_bars or raw_cache.get(sym, []))
             if cleaned:
                 series_map[sym] = cleaned
 
-        if len(series_map) >= 100 or not _memory_tf_cache:
+        if series_map:
             _memory_tf_cache = {
                 "version": _SERIES_CACHE_VERSION,
                 "fetched_at": now,
@@ -494,7 +677,7 @@ def get_timeframe_metrics_map(stocks: list[dict[str, Any]], blocking: bool = Tru
                 "series": series_map,
             }
             _live_metrics_memo.clear()
-            if len(series_map) >= 100:
+            if len(series_map) >= 100 and (raw_cache or not _TF_CACHE_FILE.exists()):
                 _write_disk_json(
                     _TF_CACHE_FILE,
                     {
@@ -728,17 +911,19 @@ def enrich_corporate_slice(
                     info["_fetched_at"] = now
                     return sym, info
 
-                with ThreadPoolExecutor(max_workers=12) as pool:
-                    futures = [pool.submit(load_one, stk) for stk in batch_missing]
-                    try:
-                        for fut in as_completed(futures, timeout=2.5):
-                            try:
-                                sym, info = fut.result()
-                                fetched[sym] = info
-                            except Exception:
-                                pass
-                    except TimeoutError:
-                        logger.warning("Corporate screener enrichment hit 4s deadline (%d fetched).", len(fetched))
+                pool = ThreadPoolExecutor(max_workers=12)
+                futures = [pool.submit(load_one, stk) for stk in batch_missing]
+                try:
+                    for fut in as_completed(futures, timeout=2.5):
+                        try:
+                            sym, info = fut.result()
+                            fetched[sym] = info
+                        except Exception:
+                            pass
+                except TimeoutError:
+                    logger.warning("Corporate screener enrichment hit 2.5s deadline (%d fetched).", len(fetched))
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
             logger.warning("Corporate screener enrichment degraded cleanly: %s", exc)
 

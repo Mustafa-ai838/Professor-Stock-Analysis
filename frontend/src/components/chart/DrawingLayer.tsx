@@ -6,11 +6,11 @@ import {
   type ChartDrawingDocument,
   type DrawingPoint,
   type DrawingTool,
-  type ResolvedTextStyle,
-  type TextStyle,
 } from "../../services/chartDrawings";
 import { DrawingToolbar } from "./DrawingToolbar";
-import { TextToolbar } from "./TextToolbar";
+import { TextToolbar, type ResolvedTextStyle, type TextStyle } from "./TextToolbar";
+
+type StyledDrawing = ChartDrawing & Partial<ResolvedTextStyle>;
 import { formatSaveErrorReason, saveWithRetry } from "../../services/persistence";
 import "./drawingTools.css";
 
@@ -293,7 +293,7 @@ export function DrawingLayer({
 
   const startDrag = (
     event: PointerEvent<SVGElement>,
-    drawing: ChartDrawing,
+    drawing: StyledDrawing,
     pointIndexToMove: number | null,
   ) => {
     if (!documentLoaded || event.pointerType === "touch") return;
@@ -483,7 +483,7 @@ export function DrawingLayer({
             advanced={textAdvanced}
             onToggleAdvanced={() => setTextAdvanced((previous) => !previous)}
             onChange={(patch) =>
-              setTextSettings((current) => ({ ...current, ...patch } as ResolvedTextStyle & { text: string; color: string }))
+              setTextSettings((current: ResolvedTextStyle & { text: string; color: string }) => ({ ...current, ...patch }))
             }
             onOk={confirmText}
             onCancel={cancelText}
@@ -547,19 +547,20 @@ export function DrawingLayer({
             } else if (drawing.tool === "rectangle") {
               shape = <rect {...common} x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />;
             } else if (drawing.tool === "text") {
+              const styled = drawing as StyledDrawing;
               const tStyle = {
-                fontSize: drawing.fontSize ?? 14,
-                opacity: drawing.opacity ?? 1,
-                bold: drawing.bold ?? false,
-                italic: drawing.italic ?? false,
-                align: drawing.align ?? "left",
-                anchor: drawing.anchor ?? "middle",
-                locked: drawing.locked ?? false,
-                background: drawing.background ?? null,
-                backgroundOpacity: drawing.backgroundOpacity ?? 0.5,
-                border: drawing.border ?? null,
-                borderWidth: drawing.borderWidth ?? 1,
-                wrap: drawing.wrap ?? false,
+                fontSize: styled.fontSize ?? 14,
+                opacity: styled.opacity ?? 1,
+                bold: styled.bold ?? false,
+                italic: styled.italic ?? false,
+                align: styled.align ?? "left",
+                anchor: styled.anchor ?? "middle",
+                locked: styled.locked ?? false,
+                background: styled.background ?? null,
+                backgroundOpacity: styled.backgroundOpacity ?? 0.5,
+                border: styled.border ?? null,
+                borderWidth: styled.borderWidth ?? 1,
+                wrap: styled.wrap ?? false,
               };
               const textLines = tStyle.wrap ? wrapText(drawing.text ?? "", tStyle.fontSize, 260) : [(drawing.text ?? "")];
               const lineHeight = tStyle.fontSize * 1.25;

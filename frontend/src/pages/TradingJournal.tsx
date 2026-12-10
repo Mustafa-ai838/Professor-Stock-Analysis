@@ -2,12 +2,12 @@ import { useState } from "react";
 import { useAuth } from "../services/auth";
 
 export default function TradingJournal() {
-  const { user } = useAuth();
+  const { status, email } = useAuth();
   const [tab, setTab] = useState("calculator");
 
   const tabs = ["Part 1", "Part 2", "Charts", "Mistakes", "Summary", "Calculator"];
 
-  if (!user) {
+  if (status !== "authenticated" && !email) {
     return <div style={{ padding: 20 }}>Please log in to use the Trading Journal.</div>;
   }
 
