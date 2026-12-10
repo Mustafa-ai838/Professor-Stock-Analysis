@@ -69,6 +69,7 @@ export default function App() {
             <Route path="stocks/:symbol" element={<StockDetail />} />
             <Route path="sectors" element={<SectorAnalysis />} />
             <Route path="sector-returns" element={<SectorReturns />} />
+            <Route path="journal" element={<TradingJournal />} />
             <Route path="trading-journal" element={<TradingJournal />} />
             <Route path="stock-analysis" element={<StockAnalysis />} />
             <Route path="news" element={<News />} />
