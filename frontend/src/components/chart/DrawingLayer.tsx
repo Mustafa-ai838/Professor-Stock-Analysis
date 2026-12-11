@@ -22,13 +22,28 @@ interface DrawingLayerProps {
   candleSeries: ISeriesApi<"Candlestick", Time> | null;
   stage: HTMLDivElement | null;
   ready: boolean;
+  deselectSignal?: number;
+  onToolModeChange?: (tool: DrawingTool) => void;
+  onDrawingInteraction?: () => void;
 }
 
 interface DragState {
+  mode: "drag" | "eraser";
   id: string;
   pointIndex: number | null;
   initial: DrawingPoint;
   original: ChartDrawing;
+  startX: number;
+  startY: number;
+  moved: boolean;
+  pushedUndo: boolean;
+}
+
+interface DrawClickState {
+  startX: number;
+  startY: number;
+  point: DrawingPoint;
+  tool: Exclude<DrawingTool, "cursor" | "eraser">;
 }
 
 const initialDocument: ChartDrawingDocument = { drawings: [], hidden: false, updated_at: null };
@@ -38,8 +53,23 @@ function timeKey(time: Time): string {
   return typeof time === "object" ? JSON.stringify(time) : String(time);
 }
 
+function resolveChartTime(raw: DrawingPoint["time"], chartTimes: Time[]): Time {
+  if (!chartTimes.length) return raw as Time;
+  const sample = chartTimes[0];
+  if (typeof sample === "string") {
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return new Date(raw * 1000).toISOString().slice(0, 10) as Time;
+    }
+    if (typeof raw === "string" && raw.length > 10 && raw.includes("T")) {
+      return raw.slice(0, 10) as Time;
+    }
+  }
+  return raw as Time;
+}
+
 function pointIndex(point: DrawingPoint, chartTimes: Time[]): number {
-  return chartTimes.findIndex((time) => timeKey(time) === timeKey(point.time as Time));
+  const resolved = resolveChartTime(point.time, chartTimes);
+  return chartTimes.findIndex((time) => timeKey(time) === timeKey(resolved));
 }
 
 function formatPrice(price: number): string {
@@ -101,6 +131,9 @@ export function DrawingLayer({
   candleSeries,
   stage,
   ready,
+  deselectSignal,
+  onToolModeChange,
+  onDrawingInteraction,
 }: DrawingLayerProps) {
   const [document, setDocument] = useState<ChartDrawingDocument>(initialDocument);
   const [tool, setTool] = useState<DrawingTool>("cursor");
@@ -132,6 +165,7 @@ export function DrawingLayer({
   const [undoAvailable, setUndoAvailable] = useState(false);
   const undoStack = useRef<ChartDrawingDocument[]>([]);
   const dragState = useRef<DragState | null>(null);
+  const drawClickRef = useRef<DrawClickState | null>(null);
   const loadedSymbol = useRef<string | null>(null);
   const loadedRef = useRef(false);
   const documentRef = useRef(document);
@@ -231,7 +265,7 @@ export function DrawingLayer({
       .filter((drawing) => drawing.timeframe === timeframe)
       .map((drawing) => {
         const points = drawing.points.map((point) => ({
-          x: chart.timeScale().timeToCoordinate(point.time as Time),
+          x: chart.timeScale().timeToCoordinate(resolveChartTime(point.time, chartTimes)),
           y: candleSeries.priceToCoordinate(point.price),
           point,
         }));
@@ -241,54 +275,68 @@ export function DrawingLayer({
   }, [chart, candleSeries, document.drawings, document.hidden, renderRevision, timeframe]);
 
   const eventPoint = (event: PointerEvent<SVGElement>): { point: DrawingPoint; index: number } | null => {
-    if (!chart || !candleSeries || !stage || event.pointerType === "touch") return null;
+    if (!chart || !candleSeries || !stage) return null;
     const rect = stage.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     if (y < 0 || y > paneHeight) return null;
     const logical = chart.timeScale().coordinateToLogical(x);
     const price = candleSeries.coordinateToPrice(y);
-    if (logical === null || price === null) return null;
-    const index = Math.round(logical);
+    if (logical === null || price === null || !Number.isFinite(price) || chartTimes.length === 0) return null;
+    const index = Math.max(0, Math.min(chartTimes.length - 1, Math.round(logical)));
     const time = chartTimes[index];
-    if (index < 0 || index >= chartTimes.length || time === undefined) return null;
+    if (time === undefined) return null;
     return { point: { time: time as DrawingPoint["time"], price }, index };
   };
 
-  const handleCanvasPointerDown = (event: PointerEvent<SVGSVGElement>) => {
-    if (!documentLoaded || event.pointerType === "touch") return;
-    const currentPoint = eventPoint(event);
-    if (!currentPoint) return;
-    if (tool === "cursor") {
-      setSelectedId(null);
+  const commitDrawingPoint = (
+    activeTool: Exclude<DrawingTool, "cursor" | "eraser">,
+    point: DrawingPoint,
+  ) => {
+    if (activeTool === "text") {
+      setPendingPoint(point);
       return;
     }
-    if (tool === "eraser") {
-      setSelectedId(null);
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    if (tool === "text") {
-      setPendingPoint(currentPoint.point);
-      return;
-    }
-    if (tool === "horizontal" || tool === "vertical") {
-      const drawing = makeDrawing(tool, symbol, timeframe, [currentPoint.point], selectedColor, selectedWidth);
+    if (activeTool === "horizontal" || activeTool === "vertical") {
+      const drawing = makeDrawing(activeTool, symbol, timeframe, [point], selectedColor, selectedWidth);
       updateDocument((current) => ({ ...current, drawings: [...current.drawings, drawing] }));
       setSelectedId(drawing.id);
       setTool("cursor");
       return;
     }
     if (!pendingPoint) {
-      setPendingPoint(currentPoint.point);
+      setPendingPoint(point);
       return;
     }
-    const drawing = makeDrawing(tool, symbol, timeframe, [pendingPoint, currentPoint.point], selectedColor, selectedWidth);
+    const drawing = makeDrawing(activeTool, symbol, timeframe, [pendingPoint, point], selectedColor, selectedWidth);
     updateDocument((current) => ({ ...current, drawings: [...current.drawings, drawing] }));
     setSelectedId(drawing.id);
     setPendingPoint(null);
     setTool("cursor");
+  };
+
+  const handleCanvasPointerDown = (event: PointerEvent<SVGSVGElement>) => {
+    if (!documentLoaded) return;
+    if (tool === "cursor" || tool === "eraser") {
+      setSelectedId(null);
+      return;
+    }
+    const currentPoint = eventPoint(event);
+    if (!currentPoint) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onDrawingInteraction?.();
+    drawClickRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      point: currentPoint.point,
+      tool,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture support
+    }
   };
 
   const startDrag = (
@@ -296,41 +344,95 @@ export function DrawingLayer({
     drawing: StyledDrawing,
     pointIndexToMove: number | null,
   ) => {
-    if (!documentLoaded || event.pointerType === "touch") return;
-    event.preventDefault();
+    onDrawingInteraction?.();
+    if (!documentLoaded) return;
     event.stopPropagation();
+    if (event.pointerType !== "touch") {
+      event.preventDefault();
+    }
     if (tool === "eraser") {
-      updateDocument((current) => ({ ...current, drawings: current.drawings.filter((item) => item.id !== drawing.id) }));
-      setSelectedId(null);
-      setTool("cursor");
+      dragState.current = {
+        mode: "eraser",
+        id: drawing.id,
+        pointIndex: null,
+        initial: drawing.points[0] ?? { time: String(Date.now()), price: 0 },
+        original: structuredClone(drawing),
+        startX: event.clientX,
+        startY: event.clientY,
+        moved: false,
+        pushedUndo: false,
+      };
+      try {
+        event.currentTarget.ownerSVGElement?.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore synthetic pointer capture failure
+      }
       return;
     }
+    if (tool !== "cursor") {
+      if (!pendingPoint) {
+        setSelectedId(drawing.id);
+        setTool("cursor");
+        drawClickRef.current = null;
+        return;
+      }
+      const currentPoint = eventPoint(event);
+      if (currentPoint) {
+        drawClickRef.current = {
+          startX: event.clientX,
+          startY: event.clientY,
+          point: currentPoint.point,
+          tool,
+        };
+      }
+      return;
+    }
+    setSelectedId(drawing.id);
     if (drawing.locked) return;
-    if (tool !== "cursor") return;
     const currentPoint = eventPoint(event);
     if (!currentPoint) return;
-    setSelectedId(drawing.id);
-    remember();
     dragState.current = {
+      mode: "drag",
       id: drawing.id,
       pointIndex: pointIndexToMove,
       initial: currentPoint.point,
       original: structuredClone(drawing),
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      pushedUndo: false,
     };
-    event.currentTarget.ownerSVGElement?.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.ownerSVGElement?.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture failure
+    }
   };
 
   const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
     const drag = dragState.current;
     if (!drag) return;
+    onDrawingInteraction?.();
+    const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+    if (drag.mode === "eraser") {
+      if (dist > 8) drag.moved = true;
+      return;
+    }
+    if (!drag.moved && dist <= 4) return;
     const nextPoint = eventPoint(event);
     if (!nextPoint) return;
+    drag.moved = true;
+    if (!drag.pushedUndo) {
+      remember();
+      drag.pushedUndo = true;
+    }
     const deltaPrice = nextPoint.point.price - drag.initial.price;
-    const deltaIndex = nextPoint.index - (pointIndex(drag.initial, chartTimes));
+    const deltaIndex = nextPoint.index - pointIndex(drag.initial, chartTimes);
     const movedPoints = drag.original.points.map((point, index) => {
       if (drag.pointIndex !== null && drag.pointIndex !== index) return point;
       if (drag.pointIndex !== null) return nextPoint.point;
       const originalIndex = pointIndex(point, chartTimes);
+      if (originalIndex < 0) return point;
       const time = chartTimes[Math.max(0, Math.min(chartTimes.length - 1, originalIndex + deltaIndex))];
       return time === undefined ? point : { time: time as DrawingPoint["time"], price: point.price + deltaPrice };
     });
@@ -343,8 +445,41 @@ export function DrawingLayer({
     );
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: PointerEvent<SVGSVGElement>) => {
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+    const drag = dragState.current;
+    if (drag) {
+      dragState.current = null;
+      onDrawingInteraction?.();
+      const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+      if (drag.mode === "eraser" && !drag.moved && dist <= 8) {
+        updateDocument((current) => ({ ...current, drawings: current.drawings.filter((item) => item.id !== drag.id) }));
+        setSelectedId(null);
+        setTool("cursor");
+      }
+      return;
+    }
+    const pendingClick = drawClickRef.current;
+    if (pendingClick) {
+      drawClickRef.current = null;
+      onDrawingInteraction?.();
+      const dist = Math.hypot(event.clientX - pendingClick.startX, event.clientY - pendingClick.startY);
+      if (dist <= 6) {
+        const releasePoint = eventPoint(event)?.point ?? pendingClick.point;
+        commitDrawingPoint(pendingClick.tool, releasePoint);
+      }
+    }
+  };
+
+  const handlePointerCancel = () => {
     dragState.current = null;
+    drawClickRef.current = null;
   };
 
   const undo = () => {
@@ -364,6 +499,7 @@ export function DrawingLayer({
         event.preventDefault();
         setTool("cursor");
         setPendingPoint(null);
+        setSelectedId(null);
         setTextPanelOpen(false);
         return;
       }
@@ -378,6 +514,19 @@ export function DrawingLayer({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedId, updateDocument]);
+
+  useEffect(() => {
+    onToolModeChange?.(tool);
+  }, [tool, onToolModeChange]);
+
+  const prevDeselectRef = useRef(deselectSignal ?? 0);
+  useEffect(() => {
+    const next = deselectSignal ?? 0;
+    if (next !== prevDeselectRef.current) {
+      prevDeselectRef.current = next;
+      setSelectedId(null);
+    }
+  }, [deselectSignal]);
 
   // Safety reset: whenever the tool changes away from "text",
   // close the text panel and clear any pending point so the
@@ -495,10 +644,13 @@ export function DrawingLayer({
       <svg
         className={`chart-drawing-overlay ${tool !== "cursor" && tool !== "eraser" ? "is-drawing" : ""}`}
         aria-label="Price chart drawings"
+        data-tool={tool}
+        data-selected-id={selectedId ?? ""}
+        data-drawing-count={rendered.length}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
       >
         <defs>
           <clipPath id="drawing-price-pane">
@@ -511,6 +663,7 @@ export function DrawingLayer({
         <g clipPath="url(#drawing-price-pane)">
           {tool !== "cursor" && tool !== "eraser" && (
             <rect
+              className="chart-drawing-bg"
               x="0"
               y="0"
               width="100%"
@@ -524,11 +677,22 @@ export function DrawingLayer({
             const second = points[1] ?? first;
             if (!first || !second || first.x === null || first.y === null || second.x === null || second.y === null) return null;
             const isSelected = selectedId === drawing.id;
+            const stopDrawingClick = (event: { stopPropagation: () => void }) => {
+              event.stopPropagation();
+              onDrawingInteraction?.();
+            };
             const common = {
               stroke: drawing.color,
               strokeWidth: drawing.width,
               className: `chart-drawing-item ${isSelected ? "selected" : ""}`,
               onPointerDown: (event: PointerEvent<SVGElement>) => startDrag(event, drawing, null),
+              onClick: stopDrawingClick,
+            };
+            const hitCommon = {
+              strokeWidth: Math.max(14, drawing.width + 10),
+              className: "chart-drawing-hit",
+              onPointerDown: (event: PointerEvent<SVGElement>) => startDrag(event, drawing, null),
+              onClick: stopDrawingClick,
             };
             const coordinates = points.map((point) => ({ x: point.x as number, y: point.y as number }));
             const x1 = first.x;
@@ -537,15 +701,40 @@ export function DrawingLayer({
             const y2 = second.y;
             let shape = null;
             if (drawing.tool === "trendline" || drawing.tool === "measure") {
-              shape = <line {...common} x1={x1} y1={y1} x2={x2} y2={y2} />;
+              shape = (
+                <>
+                  <line {...hitCommon} x1={x1} y1={y1} x2={x2} y2={y2} />
+                  <line {...common} x1={x1} y1={y1} x2={x2} y2={y2} />
+                </>
+              );
             } else if (drawing.tool === "arrow") {
-              shape = <line {...common} x1={x1} y1={y1} x2={x2} y2={y2} markerEnd="url(#chart-drawing-arrow)" />;
+              shape = (
+                <>
+                  <line {...hitCommon} x1={x1} y1={y1} x2={x2} y2={y2} />
+                  <line {...common} x1={x1} y1={y1} x2={x2} y2={y2} markerEnd="url(#chart-drawing-arrow)" />
+                </>
+              );
             } else if (drawing.tool === "horizontal") {
-              shape = <line {...common} x1="0" y1={y1} x2="100%" y2={y1} />;
+              shape = (
+                <>
+                  <line {...hitCommon} x1="0" y1={y1} x2="100%" y2={y1} />
+                  <line {...common} x1="0" y1={y1} x2="100%" y2={y1} />
+                </>
+              );
             } else if (drawing.tool === "vertical") {
-              shape = <line {...common} x1={x1} y1="0" x2={x1} y2={paneHeight} />;
+              shape = (
+                <>
+                  <line {...hitCommon} x1={x1} y1="0" x2={x1} y2={paneHeight} />
+                  <line {...common} x1={x1} y1="0" x2={x1} y2={paneHeight} />
+                </>
+              );
             } else if (drawing.tool === "rectangle") {
-              shape = <rect {...common} x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />;
+              shape = (
+                <>
+                  <rect {...hitCommon} x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />
+                  <rect {...common} x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />
+                </>
+              );
             } else if (drawing.tool === "text") {
               const styled = drawing as StyledDrawing;
               const tStyle = {
@@ -582,21 +771,21 @@ export function DrawingLayer({
                 <g
                   className={`chart-drawing-item ${isSelected ? "selected" : ""}`}
                   onPointerDown={(event: PointerEvent<SVGElement>) => startDrag(event, drawing, null)}
+                  onClick={stopDrawingClick}
                   style={{ opacity: tStyle.opacity }}
                 >
-                  {tStyle.background && (
-                    <rect
-                      x={bx}
-                      y={y1 + dy - pad}
-                      width={bWidth}
-                      height={blockHeight + pad * 2}
-                      fill={tStyle.background}
-                      fillOpacity={tStyle.backgroundOpacity}
-                      stroke={tStyle.border ?? "none"}
-                      strokeWidth={tStyle.borderWidth}
-                      pointerEvents="none"
-                    />
-                  )}
+                  <rect
+                    x={bx}
+                    y={y1 + dy - pad}
+                    width={bWidth}
+                    height={blockHeight + pad * 2}
+                    fill={tStyle.background ?? "transparent"}
+                    fillOpacity={tStyle.background ? tStyle.backgroundOpacity : 0}
+                    stroke={tStyle.border ?? "transparent"}
+                    strokeWidth={tStyle.borderWidth}
+                    pointerEvents="all"
+                    style={{ cursor: "pointer" }}
+                  />
                   <text
                     x={x1}
                     y={y1 + dy}
@@ -625,6 +814,7 @@ export function DrawingLayer({
                     const y = candleSeries?.priceToCoordinate(price);
                     return y === null || y === undefined ? null : (
                       <g key={level}>
+                        <line {...hitCommon} x1={x1} y1={y} x2={x2} y2={y} />
                         <line {...common} x1={x1} y1={y} x2={x2} y2={y} />
                         <text className="fib-label" x={Math.max(x1, x2) + 5} y={y - 2}>{level.toFixed(3)} · {formatPrice(price)}</text>
                       </g>
@@ -647,7 +837,7 @@ export function DrawingLayer({
                 })()
               : null;
             return (
-              <g key={drawing.id}>
+              <g key={drawing.id} data-drawing-id={drawing.id} data-selected={isSelected ? "true" : "false"}>
                 {shape}
                 {drawing.tool === "measure" && measureLabel && <text x={(x1 + x2) / 2 + 5} y={(y1 + y2) / 2 - 7}>{measureLabel}</text>}
                 {isSelected && coordinates.map((point, index) => (
@@ -658,6 +848,7 @@ export function DrawingLayer({
                     cy={point.y}
                     r="5"
                     onPointerDown={(event) => startDrag(event, drawing, index)}
+                    onClick={stopDrawingClick}
                   />
                 ))}
               </g>

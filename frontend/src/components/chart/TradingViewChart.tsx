@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff, LayoutGrid, Maximize2, RotateCcw, Settings, X, ZoomIn, ZoomOut } from "lucide-react";
 import {
   CandlestickSeries,
@@ -30,6 +30,7 @@ import {
 } from "./indicatorsMath";
 import type { SettingsTarget } from "./IndicatorModals";
 import { DrawingLayer } from "./DrawingLayer";
+import type { DrawingTool } from "../../services/chartDrawings";
 
 interface TradingViewChartProps {
   symbol: string;
@@ -45,6 +46,7 @@ interface TradingViewChartProps {
   onOpenSettings: (target: SettingsTarget) => void;
   onRemoveMa: (id: string) => void;
   onToggleIndicator: (kind: "bollinger" | "rsi" | "volume", enabled: boolean) => void;
+  onToggleFocus?: () => void;
 }
 
 export function clampRsiRatio(ratio: number | undefined | null): number {
@@ -113,18 +115,89 @@ function formatCompactVolume(vol: number): string {
   return String(vol);
 }
 
-function initialVisibleCount(timeframe: string, total: number): number {
+function isDesktopViewport(): boolean {
+  return typeof window === "undefined" || window.innerWidth > 820;
+}
+
+function chartTimeKey(time: Time | undefined): string {
+  if (time === undefined) return "";
+  return typeof time === "object" ? JSON.stringify(time) : String(time);
+}
+
+function initialVisibleCount(timeframe: string, total: number, containerWidth?: number): number {
   const tf = timeframe.toUpperCase();
-  if (tf === "1D") return Math.min(total, 250); // ~1 full trading year
-  if (tf === "1W") return Math.min(total, 120); // ~2.5 years weekly candles
-  if (tf === "1M") return Math.min(total, 64);  // Show all available months (~5.5 years) on 1M
-  if (tf === "3M") return Math.min(total, 24);  // ~6 years quarterly
-  if (tf === "1Y") return Math.min(total, 12);
-  if (tf === "4H") return Math.min(total, 160);
-  if (tf === "1H") return Math.min(total, 160);
-  if (tf === "15M") return Math.min(total, 140);
-  if (tf === "5M") return Math.min(total, 120);
-  return Math.min(total, 100);
+  if (!isDesktopViewport()) {
+    if (tf === "1D") return Math.min(total, 250); // ~1 full trading year
+    if (tf === "1W") return Math.min(total, 120); // ~2.5 years weekly candles
+    if (tf === "1M") return Math.min(total, 64);  // Show all available months (~5.5 years) on 1M
+    if (tf === "3M") return Math.min(total, 24);  // ~6 years quarterly
+    if (tf === "1Y") return Math.min(total, 12);
+    if (tf === "4H") return Math.min(total, 160);
+    if (tf === "1H") return Math.min(total, 160);
+    if (tf === "15M") return Math.min(total, 140);
+    if (tf === "5M") return Math.min(total, 120);
+    return Math.min(total, 100);
+  }
+
+  // Desktop width-aware scaling: compute visible candle count from available plot width
+  const plotWidth = Math.max(360, (containerWidth && containerWidth > 0 ? containerWidth : 960) - 64);
+  const fitCount = (pitchPx: number, rightBars: number, minBars: number, maxBars: number): number => {
+    const estimated = Math.floor(plotWidth / pitchPx - rightBars);
+    return Math.min(total, Math.max(minBars, Math.min(maxBars, estimated)));
+  };
+
+  if (tf === "1W") return fitCount(5.0, 4, 95, 260);
+  if (tf === "1D") return fitCount(5.8, 4, 100, 260);
+  if (tf === "1M") return fitCount(7.5, 4, 60, 160);
+  if (tf === "3M") return fitCount(13.5, 3, 24, 72);
+  if (tf === "1Y") return fitCount(18.0, 2, 10, 40);
+  if (tf === "4H" || tf === "1H") return fitCount(5.8, 4, 90, 220);
+  if (tf === "15M") return fitCount(6.0, 4, 80, 200);
+  if (tf === "5M") return fitCount(6.2, 4, 75, 180);
+  return fitCount(6.0, 4, 80, 200);
+}
+
+function applyInitialVisibleRange(
+  chart: IChartApi,
+  timeframe: string,
+  barCount: number,
+  containerWidth?: number,
+): void {
+  const desktop = isDesktopViewport();
+  const visibleCount = initialVisibleCount(timeframe, barCount, containerWidth);
+  if (barCount > visibleCount) {
+    chart.timeScale().setVisibleLogicalRange({
+      from: barCount - visibleCount - 0.5,
+      to: barCount + (desktop ? 3.5 : 2.5),
+    });
+  } else if (barCount < 25) {
+    chart.timeScale().setVisibleLogicalRange({
+      from: barCount - 30,
+      to: barCount + (desktop ? 3 : 5),
+    });
+  } else {
+    chart.timeScale().fitContent();
+  }
+}
+
+interface ChartSeriesBag {
+  viewKey: string;
+  lastLen: number;
+  lastFirstTimeKey: string;
+  lastTailTimeKey: string;
+  lastCleanBars: PricePoint[];
+  candleSeries: ISeriesApi<"Candlestick", Time>;
+  mainLineSeries: ISeriesApi<"Line", Time>;
+  bbUpperSeries: ISeriesApi<"Line", Time> | null;
+  bbLowerSeries: ISeriesApi<"Line", Time> | null;
+  bbBasisSeries: ISeriesApi<"Line", Time> | null;
+  bbFillPrimitive: BandFillPrimitive | null;
+  maEntries: Array<{ id: string; series: ISeriesApi<"Line", Time> }>;
+  volSeries: ISeriesApi<"Histogram", Time> | null;
+  volMaSeries: ISeriesApi<"Line", Time> | null;
+  rsiSeries: ISeriesApi<"Line", Time> | null;
+  rsiFillPrimitive: BandFillPrimitive | null;
+  rsiMaSeries: ISeriesApi<"Line", Time> | null;
 }
 
 export function TradingViewChart({
@@ -141,14 +214,18 @@ export function TradingViewChart({
   onOpenSettings,
   onRemoveMa,
   onToggleIndicator,
+  onToggleFocus,
 }: TradingViewChartProps) {
   void chartType;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick", Time> | null>(null);
+  const seriesBagRef = useRef<ChartSeriesBag | null>(null);
+  const timeKeyToIndexRef = useRef<Map<string, number>>(new Map());
   const lastViewKeyRef = useRef<string>("");
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const userAdjustedRangeRef = useRef<boolean>(false);
   const rsiHeightRatioRef = useRef<number>(clampRsiRatio(rsiHeightRatio));
   const logScaleRef = useRef<boolean>(logScale);
   const onPaneHeightChangeRef = useRef(onPaneHeightChange);
@@ -158,13 +235,41 @@ export function TradingViewChart({
   const [chartReady, setChartReady] = useState(false);
 
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
+  const [drawingDeselectSignal, setDrawingDeselectSignal] = useState(0);
+  const drawingToolActiveRef = useRef<boolean>(false);
+  const lastDrawingInteractMsRef = useRef<number>(0);
+  const handleDrawingToolModeChange = useCallback((nextTool: DrawingTool) => {
+    drawingToolActiveRef.current = nextTool !== "cursor";
+  }, []);
+  const handleDrawingInteraction = useCallback(() => {
+    lastDrawingInteractMsRef.current = Date.now();
+  }, []);
   const [paneOffsets, setPaneOffsets] = useState<{ rsiTop: number }>({
     rsiTop: 450,
   });
 
+  useEffect(() => {
+    setPinnedIdx(null);
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (event.key === "Escape") {
+        setPinnedIdx(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const isIntraday = useMemo(
-    () => bars.some((b) => b.timestamp.includes("T")) || ["5m", "15m", "1H", "4H"].includes(timeframe),
-    [bars, timeframe],
+    () => ["5m", "15m", "1H", "4H"].includes(timeframe),
+    [timeframe],
   );
 
   // Deduplicate and ensure strict ascending order for lightweight-charts
@@ -188,6 +293,7 @@ export function TradingViewChart({
 
   const { cleanBars, chartTimes } = normalizedData;
   const isCloseOnlyIndex = isKse100Symbol(symbol);
+  const hasBars = cleanBars.length > 0;
 
   // Compute all indicator series arrays aligned 1:1 with cleanBars
   const computed = useMemo(() => {
@@ -223,10 +329,29 @@ export function TradingViewChart({
     return { maArrays, bb, rsiData, volMa };
   }, [cleanBars, indicators]);
 
+  const latestDataRef = useRef({
+    cleanBars,
+    chartTimes,
+    computed,
+    indicators,
+    isCloseOnlyIndex,
+    timeframe,
+  });
+  latestDataRef.current = {
+    cleanBars,
+    chartTimes,
+    computed,
+    indicators,
+    isCloseOnlyIndex,
+    timeframe,
+  };
+
   // Active readout for OHLC + indicator legend values
-  const activeIdx = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < cleanBars.length
-    ? hoveredIdx
-    : cleanBars.length - 1;
+  const activeIdx = pinnedIdx !== null && pinnedIdx >= 0 && pinnedIdx < cleanBars.length
+    ? pinnedIdx
+    : hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < cleanBars.length
+      ? hoveredIdx
+      : cleanBars.length - 1;
 
   const activeReadout = useMemo<HoveredReadout | null>(() => {
     if (activeIdx < 0 || !cleanBars[activeIdx]) return null;
@@ -249,7 +374,15 @@ export function TradingViewChart({
   // Create & manage TradingView Lightweight Chart + Panes + Series
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || cleanBars.length === 0) return;
+    const initial = latestDataRef.current;
+    if (!container || initial.cleanBars.length === 0) return;
+
+    const curBars = initial.cleanBars;
+    const curTimes = initial.chartTimes;
+    const curComputed = initial.computed;
+    const curIndicators = initial.indicators;
+    const curCloseOnly = initial.isCloseOnlyIndex;
+    const desktop = isDesktopViewport();
 
     const viewKey = `${symbol}:${timeframe}`;
     const isSameView = lastViewKeyRef.current === viewKey;
@@ -258,6 +391,7 @@ export function TradingViewChart({
       if (range) savedLogicalRangeRef.current = { from: range.from, to: range.to };
     } else {
       savedLogicalRangeRef.current = null;
+      userAdjustedRangeRef.current = false;
     }
 
     const chart = createChart(container, {
@@ -266,11 +400,11 @@ export function TradingViewChart({
         background: { type: ColorType.Solid, color: "#ffffff" },
         textColor: "#131722",
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
-        fontSize: 12,
+        fontSize: desktop ? 11 : 12,
         panes: {
           enableResize: true,
-          separatorColor: "#e6e8ef",
-          separatorHoverColor: "#2962ff",
+          separatorColor: "#e0e3eb",
+          separatorHoverColor: "#c5ccd8",
         },
       },
       grid: {
@@ -297,8 +431,8 @@ export function TradingViewChart({
         mode: logScaleRef.current ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
         autoScale: true,
         scaleMargins: {
-          top: 0.08,
-          bottom: 0.28,
+          top: desktop ? 0.06 : 0.08,
+          bottom: desktop ? 0.14 : 0.28,
         },
         alignLabels: true,
       },
@@ -306,9 +440,10 @@ export function TradingViewChart({
         borderColor: "#ebedf2",
         timeVisible: isIntraday,
         secondsVisible: false,
-        rightOffset: 16,
-        barSpacing: 6,
-        minBarSpacing: 0.5,
+        rightOffset: desktop ? 4 : 16,
+        barSpacing: desktop ? 5.2 : 6,
+        minBarSpacing: desktop ? 0.35 : 0.5,
+        maxBarSpacing: 32,
         lockVisibleTimeRangeOnResize: true,
         shiftVisibleRangeOnNewBar: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
@@ -322,7 +457,8 @@ export function TradingViewChart({
           }
           if (tickMarkType === TickMarkType.DayOfMonth) {
             const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
-            const visibleCount = logical ? logical.to - logical.from : initialVisibleCount(timeframe, cleanBars.length);
+            const curLen = latestDataRef.current.cleanBars.length;
+            const visibleCount = logical ? logical.to - logical.from : initialVisibleCount(timeframe, curLen, container.clientWidth);
             const zoomThreshold = isIntraday ? 60 : 40;
             if (visibleCount <= zoomThreshold) {
               return String(d.getUTCDate());
@@ -355,7 +491,7 @@ export function TradingViewChart({
         mouseWheel: true,
         pressedMouseMove: true,
         horzTouchDrag: true,
-        vertTouchDrag: false,
+        vertTouchDrag: true,
       },
       handleScale: {
         axisPressedMouseMove: { time: true, price: true },
@@ -367,103 +503,72 @@ export function TradingViewChart({
     chartRef.current = chart;
     setChartReady(false);
 
-    // --- PANE 0: Main Candlestick Chart ---
-     const candleSeries = chart.addSeries(
-       CandlestickSeries,
-       {
-         upColor: "#089981",
-         downColor: "#f23645",
-         borderVisible: true,
-         borderUpColor: "#089981",
-         borderDownColor: "#f23645",
-         wickVisible: true,
-         wickUpColor: "#089981",
-         wickDownColor: "#f23645",
-         priceLineVisible: true,
-         priceLineColor: "#2962ff",
-         priceLineStyle: LineStyle.Dashed,
-         priceLineWidth: 1,
-         lastValueVisible: true,
-       },
-       0,
-     );
-     const mainLineSeries = chart.addSeries(
-       LineSeries,
-       {
-         color: "#2962ff",
-         lineWidth: 2,
-         priceLineVisible: true,
-         priceLineColor: "#2962ff",
-         priceLineStyle: LineStyle.Dashed,
-         lastValueVisible: true,
-         crosshairMarkerVisible: true,
-       },
-       0,
-     );
-     mainLineSeries.setData(cleanBars.map((bar, i) => ({ time: chartTimes[i], value: bar.close })));
-     const showLine = chartType === "line" || isCloseOnlyIndex;
-     candleSeries.applyOptions({ visible: !showLine });
-     mainLineSeries.applyOptions({ visible: showLine });
-
-    if (isCloseOnlyIndex) {
-      candleSeries.setData(
-        cleanBars.map((bar, i) => ({
-          time: chartTimes[i],
-          open: bar.close,
-          high: bar.close,
-          low: bar.close,
-          close: bar.close,
-        })),
-      );
-      candleSeries.applyOptions({
-        visible: false,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      const closeSeries = chart.addSeries(
-        LineSeries,
-        {
-          color: "#2962ff",
-          lineWidth: 2,
-          priceLineVisible: true,
-          priceLineColor: "#2962ff",
-          priceLineStyle: LineStyle.Dashed,
-          lastValueVisible: true,
-          crosshairMarkerVisible: true,
-        },
-        0,
-      );
-      closeSeries.setData(cleanBars.map((bar, i) => ({ time: chartTimes[i], value: bar.close })));
-    } else {
-      candleSeries.setData(
-        cleanBars.map((b, i) => ({
-          time: chartTimes[i],
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        })),
-      );
-    }
+    // --- PANE 0: Main Candlestick / Line Chart ---
+    const showLine = chartType === "line" || curCloseOnly;
+    const candleSeries = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: "#089981",
+        downColor: "#f23645",
+        borderVisible: true,
+        borderUpColor: "#089981",
+        borderDownColor: "#f23645",
+        wickVisible: true,
+        wickUpColor: "#089981",
+        wickDownColor: "#f23645",
+        priceLineVisible: !showLine,
+        priceLineColor: "#2962ff",
+        priceLineStyle: LineStyle.Dashed,
+        priceLineWidth: 1,
+        lastValueVisible: !showLine,
+        visible: !showLine,
+      },
+      0,
+    );
+    const mainLineSeries = chart.addSeries(
+      LineSeries,
+      {
+        color: "#2962ff",
+        lineWidth: 2,
+        priceLineVisible: showLine,
+        priceLineColor: "#2962ff",
+        priceLineStyle: LineStyle.Dashed,
+        lastValueVisible: showLine,
+        crosshairMarkerVisible: true,
+        visible: showLine,
+      },
+      0,
+    );
+    mainLineSeries.setData(curBars.map((bar, i) => ({ time: curTimes[i], value: bar.close })));
+    candleSeries.setData(
+      curBars.map((b, i) =>
+        curCloseOnly
+          ? { time: curTimes[i], open: b.close, high: b.close, low: b.close, close: b.close }
+          : { time: curTimes[i], open: b.open, high: b.high, low: b.low, close: b.close },
+      ),
+    );
     candleSeriesRef.current = candleSeries;
     setChartReady(true);
 
     // Bollinger Bands Overlay on Pane 0
-    if (indicators.bollinger.enabled && computed.bb && indicators.bollinger.visible) {
-      const bbCfg = indicators.bollinger;
-      const bbUpperData = cleanBars
-        .map((_, i) => (computed.bb!.upper[i] != null ? { time: chartTimes[i], value: computed.bb!.upper[i]! } : null))
+    let bbUpperSeries: ISeriesApi<"Line", Time> | null = null;
+    let bbLowerSeries: ISeriesApi<"Line", Time> | null = null;
+    let bbBasisSeries: ISeriesApi<"Line", Time> | null = null;
+    let bbFillPrimitive: BandFillPrimitive | null = null;
+    if (curIndicators.bollinger.enabled && curComputed.bb && curIndicators.bollinger.visible) {
+      const bbCfg = curIndicators.bollinger;
+      const bbUpperData = curBars
+        .map((_, i) => (curComputed.bb!.upper[i] != null ? { time: curTimes[i], value: curComputed.bb!.upper[i]! } : null))
         .filter((x): x is { time: Time; value: number } => x !== null);
-      const bbBasisData = cleanBars
-        .map((_, i) => (computed.bb!.basis[i] != null ? { time: chartTimes[i], value: computed.bb!.basis[i]! } : null))
+      const bbBasisData = curBars
+        .map((_, i) => (curComputed.bb!.basis[i] != null ? { time: curTimes[i], value: curComputed.bb!.basis[i]! } : null))
         .filter((x): x is { time: Time; value: number } => x !== null);
-      const bbLowerData = cleanBars
-        .map((_, i) => (computed.bb!.lower[i] != null ? { time: chartTimes[i], value: computed.bb!.lower[i]! } : null))
+      const bbLowerData = curBars
+        .map((_, i) => (curComputed.bb!.lower[i] != null ? { time: curTimes[i], value: curComputed.bb!.lower[i]! } : null))
         .filter((x): x is { time: Time; value: number } => x !== null);
 
-      let upperSeries: ISeriesApi<"Line", Time> | null = null;
       if (bbCfg.showUpper !== false) {
-        upperSeries = chart.addSeries(
+        bbUpperSeries = chart.addSeries(
           LineSeries,
           {
             color: bbCfg.upperColor || bbCfg.bandColor,
@@ -475,11 +580,11 @@ export function TradingViewChart({
           },
           0,
         );
-        upperSeries.setData(bbUpperData);
+        bbUpperSeries.setData(bbUpperData);
       }
 
       if (bbCfg.showLower !== false) {
-        const lowerSeries = chart.addSeries(
+        bbLowerSeries = chart.addSeries(
           LineSeries,
           {
             color: bbCfg.lowerColor || bbCfg.bandColor,
@@ -491,11 +596,11 @@ export function TradingViewChart({
           },
           0,
         );
-        lowerSeries.setData(bbLowerData);
+        bbLowerSeries.setData(bbLowerData);
       }
 
       if (bbCfg.showBasis) {
-        const basisSeries = chart.addSeries(
+        bbBasisSeries = chart.addSeries(
           LineSeries,
           {
             color: bbCfg.basisColor,
@@ -507,25 +612,26 @@ export function TradingViewChart({
           },
           0,
         );
-        basisSeries.setData(bbBasisData);
+        bbBasisSeries.setData(bbBasisData);
       }
 
-      if (bbCfg.showFill && bbCfg.showUpper !== false && bbCfg.showLower !== false && upperSeries) {
-        const fillPrimitive = new BandFillPrimitive(hexToRgba(bbCfg.fillColor, bbCfg.fillOpacity));
-        upperSeries.attachPrimitive(fillPrimitive);
-        const cloudPoints = cleanBars
+      if (bbCfg.showFill && bbCfg.showUpper !== false && bbCfg.showLower !== false && bbUpperSeries) {
+        bbFillPrimitive = new BandFillPrimitive(hexToRgba(bbCfg.fillColor, bbCfg.fillOpacity));
+        bbUpperSeries.attachPrimitive(bbFillPrimitive);
+        const cloudPoints = curBars
           .map((_, i) => {
-            const up = computed.bb!.upper[i];
-            const lo = computed.bb!.lower[i];
-            return up != null && lo != null ? { time: chartTimes[i], upper: up, lower: lo } : null;
+            const up = curComputed.bb!.upper[i];
+            const lo = curComputed.bb!.lower[i];
+            return up != null && lo != null ? { time: curTimes[i], upper: up, lower: lo } : null;
           })
           .filter((x): x is { time: Time; upper: number; lower: number } => x !== null);
-        fillPrimitive.setData(cloudPoints);
+        bbFillPrimitive.setData(cloudPoints);
       }
     }
 
     // Moving Averages Overlay on Pane 0 — single continuous solid lines
-    for (const ma of computed.maArrays) {
+    const maEntries: Array<{ id: string; series: ISeriesApi<"Line", Time> }> = [];
+    for (const ma of curComputed.maArrays) {
       if (!ma.config.visible) continue;
       const maSeries = chart.addSeries(
         LineSeries,
@@ -541,16 +647,19 @@ export function TradingViewChart({
         },
         0,
       );
-      const pts = cleanBars
-        .map((_, i) => (ma.values[i] != null ? { time: chartTimes[i], value: ma.values[i]! } : null))
+      const pts = curBars
+        .map((_, i) => (ma.values[i] != null ? { time: curTimes[i], value: ma.values[i]! } : null))
         .filter((x): x is { time: Time; value: number } => x !== null);
       maSeries.setData(pts);
+      maEntries.push({ id: ma.config.id, series: maSeries });
     }
 
     // --- Volume Histogram (Overlaid at bottom of Pane 0, like TradingView) ---
-    if (indicators.volume.enabled && !isCloseOnlyIndex) {
-      const vCfg = indicators.volume;
-      const volSeries = chart.addSeries(
+    let volSeries: ISeriesApi<"Histogram", Time> | null = null;
+    let volMaSeries: ISeriesApi<"Line", Time> | null = null;
+    if (curIndicators.volume.enabled && !curCloseOnly) {
+      const vCfg = curIndicators.volume;
+      volSeries = chart.addSeries(
         HistogramSeries,
         {
           priceFormat: { type: "volume" },
@@ -563,21 +672,21 @@ export function TradingViewChart({
 
       if (vCfg.visible) {
         volSeries.setData(
-          cleanBars.map((b, i) => {
+          curBars.map((b, i) => {
             const isUp =
               vCfg.colorMode === "prevClose"
-                ? b.close >= (i > 0 ? cleanBars[i - 1].close : b.open)
+                ? b.close >= (i > 0 ? curBars[i - 1].close : b.open)
                 : b.close >= b.open;
             return {
-              time: chartTimes[i],
+              time: curTimes[i],
               value: b.volume,
               color: hexToRgba(isUp ? vCfg.upColor : "#e91e63", vCfg.opacity),
             };
           }),
         );
 
-        if (vCfg.showMa && computed.volMa) {
-          const volMaSeries = chart.addSeries(
+        if (vCfg.showMa && curComputed.volMa) {
+          volMaSeries = chart.addSeries(
             LineSeries,
             {
               color: vCfg.maColor,
@@ -590,24 +699,27 @@ export function TradingViewChart({
             0,
           );
           volMaSeries.setData(
-            cleanBars
-              .map((_, i) => (computed.volMa![i] != null ? { time: chartTimes[i], value: computed.volMa![i]! } : null))
+            curBars
+              .map((_, i) => (curComputed.volMa![i] != null ? { time: curTimes[i], value: curComputed.volMa![i]! } : null))
               .filter((x): x is { time: Time; value: number } => x !== null),
           );
         }
       }
       const volScale = chart.panes()[0]?.priceScale("volume") ?? chart.priceScale("volume", 0);
       volScale?.applyOptions({
-        scaleMargins: { top: 0.72, bottom: 0 },
+        scaleMargins: { top: desktop ? 0.84 : 0.72, bottom: 0 },
       });
     }
 
     // --- PANE 1 (optional): RSI Oscillator — single continuous solid line ---
     let rsiPaneIdx: number | null = null;
-    if (indicators.rsi.enabled && computed.rsiData) {
+    let rsiSeries: ISeriesApi<"Line", Time> | null = null;
+    let rsiFillPrimitive: BandFillPrimitive | null = null;
+    let rsiMaSeries: ISeriesApi<"Line", Time> | null = null;
+    if (curIndicators.rsi.enabled && curComputed.rsiData) {
       rsiPaneIdx = 1;
-      const rCfg = indicators.rsi;
-      const rsiSeries = chart.addSeries(
+      const rCfg = curIndicators.rsi;
+      rsiSeries = chart.addSeries(
         LineSeries,
         {
           color: rCfg.visible ? rCfg.color : "transparent",
@@ -624,8 +736,8 @@ export function TradingViewChart({
 
       if (rCfg.visible) {
         rsiSeries.setData(
-          cleanBars
-            .map((_, i) => (computed.rsiData!.rsi[i] != null ? { time: chartTimes[i], value: computed.rsiData!.rsi[i]! } : null))
+          curBars
+            .map((_, i) => (curComputed.rsiData!.rsi[i] != null ? { time: curTimes[i], value: curComputed.rsiData!.rsi[i]! } : null))
             .filter((x): x is { time: Time; value: number } => x !== null),
         );
 
@@ -663,20 +775,20 @@ export function TradingViewChart({
         }
 
         if (rCfg.showFill && rCfg.showUpper !== false && rCfg.showLower !== false) {
-          const rsiFill = new BandFillPrimitive(hexToRgba("#7e57c2", 0.1));
-          rsiSeries.attachPrimitive(rsiFill);
-          const bandPts = cleanBars
+          rsiFillPrimitive = new BandFillPrimitive(hexToRgba("#7e57c2", 0.1));
+          rsiSeries.attachPrimitive(rsiFillPrimitive);
+          const bandPts = curBars
             .map((_, i) =>
-              computed.rsiData!.rsi[i] != null
-                ? { time: chartTimes[i], upper: rCfg.upperLevel, lower: rCfg.lowerLevel }
+              curComputed.rsiData!.rsi[i] != null
+                ? { time: curTimes[i], upper: rCfg.upperLevel, lower: rCfg.lowerLevel }
                 : null,
             )
             .filter((x): x is { time: Time; upper: number; lower: number } => x !== null);
-          rsiFill.setData(bandPts);
+          rsiFillPrimitive.setData(bandPts);
         }
 
         if (rCfg.maType !== "None") {
-          const rsiMaSeries = chart.addSeries(
+          rsiMaSeries = chart.addSeries(
             LineSeries,
             {
               color: rCfg.maColor,
@@ -691,8 +803,8 @@ export function TradingViewChart({
             rsiPaneIdx,
           );
           rsiMaSeries.setData(
-            cleanBars
-              .map((_, i) => (computed.rsiData!.ma[i] != null ? { time: chartTimes[i], value: computed.rsiData!.ma[i]! } : null))
+            curBars
+              .map((_, i) => (curComputed.rsiData!.ma[i] != null ? { time: curTimes[i], value: curComputed.rsiData!.ma[i]! } : null))
               .filter((x): x is { time: Time; value: number } => x !== null),
           );
         }
@@ -702,68 +814,105 @@ export function TradingViewChart({
       });
     }
 
+    seriesBagRef.current = {
+      viewKey,
+      lastLen: curBars.length,
+      lastFirstTimeKey: chartTimeKey(curTimes[0]),
+      lastTailTimeKey: chartTimeKey(curTimes[curTimes.length - 1]),
+      lastCleanBars: curBars,
+      candleSeries,
+      mainLineSeries,
+      bbUpperSeries,
+      bbLowerSeries,
+      bbBasisSeries,
+      bbFillPrimitive,
+      maEntries,
+      volSeries,
+      volMaSeries,
+      rsiSeries,
+      rsiFillPrimitive,
+      rsiMaSeries,
+    };
+
     // Apply persisted TradingView pane stretch proportions (default ~72% main, 28% RSI)
     applyPaneProportions(chart, rsiHeightRatioRef.current);
 
-    // Restore pan/zoom if merely adjusting indicators; fit neatly for new symbol/timeframe
+    // Restore pan/zoom if merely adjusting indicators; fit width-aware range for new symbol/timeframe
+    let suppressRangeTrack = true;
     if (isSameView && savedLogicalRangeRef.current) {
       chart.timeScale().setVisibleLogicalRange(savedLogicalRangeRef.current);
     } else {
-      const visibleCount = initialVisibleCount(timeframe, cleanBars.length);
-      if (cleanBars.length > visibleCount) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: cleanBars.length - visibleCount - 0.5,
-          to: cleanBars.length + 2.5,
-        });
-      } else if (cleanBars.length < 25) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: cleanBars.length - 30,
-          to: cleanBars.length + 5,
-        });
-      } else {
-        chart.timeScale().fitContent();
-      }
+      applyInitialVisibleRange(chart, timeframe, curBars.length, container.clientWidth);
     }
     lastViewKeyRef.current = viewKey;
-
-    // Crosshair hover lookup
-    const timeKeyToIndex = new Map<string, number>();
-    chartTimes.forEach((t, i) => {
-      timeKeyToIndex.set(typeof t === "object" ? JSON.stringify(t) : String(t), i);
+    requestAnimationFrame(() => {
+      suppressRangeTrack = false;
     });
+
+    const handleLogicalRangeChange = (range: { from: number; to: number } | null) => {
+      if (suppressRangeTrack || !range) return;
+      userAdjustedRangeRef.current = true;
+      savedLogicalRangeRef.current = { from: range.from, to: range.to };
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
+
+    // Crosshair hover lookup via mutable ref so live bar appends stay interactive
+    const nextLookup = new Map<string, number>();
+    curTimes.forEach((t, i) => {
+      nextLookup.set(chartTimeKey(t), i);
+    });
+    timeKeyToIndexRef.current = nextLookup;
 
     const handleCrosshair = (param: { time?: Time }) => {
       if (!param.time) {
         setHoveredIdx(null);
         return;
       }
-      const key = typeof param.time === "object" ? JSON.stringify(param.time) : String(param.time);
-      const idx = timeKeyToIndex.get(key);
+      const key = chartTimeKey(param.time);
+      const idx = timeKeyToIndexRef.current.get(key);
       setHoveredIdx(idx ?? null);
     };
     chart.subscribeCrosshairMove(handleCrosshair);
 
-    // Sync floating sub-pane labels directly with actual lightweight-charts pane heights
+    // Sync floating sub-pane labels after lightweight-charts settles pane heights
     const syncPanePositions = () => {
       const currentPanes = chart.panes();
-      const h0 = currentPanes[0]?.getHeight() ?? 380;
+      if (currentPanes.length < 2) return;
+      const h0 = currentPanes[0]?.getHeight();
+      if (typeof h0 !== "number" || h0 <= 0) return;
       const nextRsi = Math.round(h0 + 6);
       setPaneOffsets((prev) =>
         prev.rsiTop === nextRsi ? prev : { rsiTop: nextRsi },
       );
     };
 
+    let rafId2 = 0;
     const rafId = requestAnimationFrame(() => {
       applyPaneProportions(chart, rsiHeightRatioRef.current);
       syncPanePositions();
+      rafId2 = requestAnimationFrame(() => syncPanePositions());
     });
-    const resizeObs = new ResizeObserver(() => syncPanePositions());
+    const resizeObs = new ResizeObserver(() => {
+      syncPanePositions();
+      requestAnimationFrame(() => syncPanePositions());
+    });
     resizeObs.observe(container);
 
-    // Capture manual pane separator drag (mouse or touch) and persist ratio
+    // Capture manual pane separator drag (mouse or touch) and track pointer movement
     let dragActive = false;
-    const handlePointerDown = () => {
+    let pointerDownX = 0;
+    let pointerDownY = 0;
+    let maxPointerDist = 0;
+    const handlePointerDown = (event: PointerEvent) => {
       dragActive = true;
+      pointerDownX = event.clientX;
+      pointerDownY = event.clientY;
+      maxPointerDist = 0;
+    };
+    const handleContainerPointerMove = (event: PointerEvent) => {
+      if (!dragActive) return;
+      const dist = Math.hypot(event.clientX - pointerDownX, event.clientY - pointerDownY);
+      if (dist > maxPointerDist) maxPointerDist = dist;
     };
     const commitDraggedPaneHeight = () => {
       if (!dragActive) return;
@@ -784,7 +933,33 @@ export function TradingViewChart({
         }
       });
     };
+    const handleChartClick = (param: { time?: Time }) => {
+      if (Date.now() - lastDrawingInteractMsRef.current < 250) return;
+      if (maxPointerDist > 6) return;
+      if (drawingToolActiveRef.current) return;
+      setDrawingDeselectSignal((n) => n + 1);
+      if (!param.time) {
+        setPinnedIdx(null);
+        return;
+      }
+      const key = chartTimeKey(param.time);
+      const idx = timeKeyToIndexRef.current.get(key);
+      if (idx === undefined) {
+        setPinnedIdx(null);
+        return;
+      }
+      setPinnedIdx((prev) => (prev === idx ? null : idx));
+    };
+    const handleContainerClick = () => {
+      if (Date.now() - lastDrawingInteractMsRef.current < 250) return;
+      if (maxPointerDist > 6) return;
+      if (drawingToolActiveRef.current) return;
+      setDrawingDeselectSignal((n) => n + 1);
+    };
+    chart.subscribeClick(handleChartClick);
+    container.addEventListener("click", handleContainerClick);
     container.addEventListener("pointerdown", handlePointerDown);
+    container.addEventListener("pointermove", handleContainerPointerMove);
     window.addEventListener("pointerup", commitDraggedPaneHeight);
     window.addEventListener("pointercancel", commitDraggedPaneHeight);
 
@@ -801,20 +976,232 @@ export function TradingViewChart({
     container.addEventListener("dblclick", handleDblClick);
 
     return () => {
+      container.removeEventListener("click", handleContainerClick);
       container.removeEventListener("pointerdown", handlePointerDown);
+      container.removeEventListener("pointermove", handleContainerPointerMove);
       window.removeEventListener("pointerup", commitDraggedPaneHeight);
       window.removeEventListener("pointercancel", commitDraggedPaneHeight);
       container.removeEventListener("wheel", handleWheel);
       container.removeEventListener("dblclick", handleDblClick);
       cancelAnimationFrame(rafId);
+      cancelAnimationFrame(rafId2);
       resizeObs.disconnect();
+      chart.unsubscribeClick(handleChartClick);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
       chart.unsubscribeCrosshairMove(handleCrosshair);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
+      seriesBagRef.current = null;
       setChartReady(false);
     };
-   }, [cleanBars, chartTimes, computed, indicators, isIntraday, symbol, timeframe, chartType]);
+  }, [hasBars, symbol, timeframe, chartType, indicators, isIntraday, isCloseOnlyIndex]);
+
+  // Incremental live data sync: updates forming candle & indicators in-place without recreating chart or resetting zoom
+  useEffect(() => {
+    const chart = chartRef.current;
+    const bag = seriesBagRef.current;
+    const container = containerRef.current;
+    if (!chartReady || !chart || !bag || cleanBars.length === 0) return;
+
+    const viewKey = `${symbol}:${timeframe}`;
+    if (bag.viewKey !== viewKey || bag.lastCleanBars === cleanBars) return;
+
+    const nextLookup = new Map<string, number>();
+    chartTimes.forEach((t, i) => {
+      nextLookup.set(chartTimeKey(t), i);
+    });
+    timeKeyToIndexRef.current = nextLookup;
+
+    const prevLen = bag.lastLen;
+    const firstKey = chartTimeKey(chartTimes[0]);
+    const tailIdx = cleanBars.length - 1;
+    const tailTime = chartTimes[tailIdx];
+    const tailKey = chartTimeKey(tailTime);
+    const prevTailStillMatches =
+      cleanBars.length === prevLen &&
+      firstKey === bag.lastFirstTimeKey &&
+      tailKey === bag.lastTailTimeKey;
+    const appendedSingleBar =
+      cleanBars.length === prevLen + 1 &&
+      prevLen > 0 &&
+      firstKey === bag.lastFirstTimeKey &&
+      chartTimeKey(chartTimes[prevLen - 1]) === bag.lastTailTimeKey;
+
+    if (prevTailStillMatches || appendedSingleBar) {
+      const b = cleanBars[tailIdx];
+      bag.candleSeries.update(
+        isCloseOnlyIndex
+          ? { time: tailTime, open: b.close, high: b.close, low: b.close, close: b.close }
+          : { time: tailTime, open: b.open, high: b.high, low: b.low, close: b.close },
+      );
+      bag.mainLineSeries.update({ time: tailTime, value: b.close });
+
+      if (computed.bb) {
+        const up = computed.bb.upper[tailIdx];
+        const lo = computed.bb.lower[tailIdx];
+        const basis = computed.bb.basis[tailIdx];
+        if (bag.bbUpperSeries && up != null) bag.bbUpperSeries.update({ time: tailTime, value: up });
+        if (bag.bbLowerSeries && lo != null) bag.bbLowerSeries.update({ time: tailTime, value: lo });
+        if (bag.bbBasisSeries && basis != null) bag.bbBasisSeries.update({ time: tailTime, value: basis });
+        if (bag.bbFillPrimitive) {
+          bag.bbFillPrimitive.setData(
+            cleanBars
+              .map((_, i) => {
+                const u = computed.bb!.upper[i];
+                const l = computed.bb!.lower[i];
+                return u != null && l != null ? { time: chartTimes[i], upper: u, lower: l } : null;
+              })
+              .filter((x): x is { time: Time; upper: number; lower: number } => x !== null),
+          );
+        }
+      }
+
+      for (const ma of computed.maArrays) {
+        if (!ma.config.visible) continue;
+        const entry = bag.maEntries.find((m) => m.id === ma.config.id);
+        const val = ma.values[tailIdx];
+        if (entry && val != null) entry.series.update({ time: tailTime, value: val });
+      }
+
+      if (bag.volSeries && indicators.volume.visible) {
+        const vCfg = indicators.volume;
+        const isUp =
+          vCfg.colorMode === "prevClose"
+            ? b.close >= (tailIdx > 0 ? cleanBars[tailIdx - 1].close : b.open)
+            : b.close >= b.open;
+        bag.volSeries.update({
+          time: tailTime,
+          value: b.volume,
+          color: hexToRgba(isUp ? vCfg.upColor : "#e91e63", vCfg.opacity),
+        });
+        if (bag.volMaSeries && computed.volMa?.[tailIdx] != null) {
+          bag.volMaSeries.update({ time: tailTime, value: computed.volMa[tailIdx]! });
+        }
+      }
+
+      if (bag.rsiSeries && computed.rsiData && indicators.rsi.visible) {
+        const rVal = computed.rsiData.rsi[tailIdx];
+        if (rVal != null) bag.rsiSeries.update({ time: tailTime, value: rVal });
+        if (bag.rsiMaSeries && computed.rsiData.ma[tailIdx] != null) {
+          bag.rsiMaSeries.update({ time: tailTime, value: computed.rsiData.ma[tailIdx]! });
+        }
+        if (bag.rsiFillPrimitive) {
+          const rCfg = indicators.rsi;
+          bag.rsiFillPrimitive.setData(
+            cleanBars
+              .map((_, i) =>
+                computed.rsiData!.rsi[i] != null
+                  ? { time: chartTimes[i], upper: rCfg.upperLevel, lower: rCfg.lowerLevel }
+                  : null,
+              )
+              .filter((x): x is { time: Time; upper: number; lower: number } => x !== null),
+          );
+        }
+      }
+    } else {
+      // Full array refresh (e.g. cache stub replaced by full history)
+      bag.candleSeries.setData(
+        cleanBars.map((b, i) =>
+          isCloseOnlyIndex
+            ? { time: chartTimes[i], open: b.close, high: b.close, low: b.close, close: b.close }
+            : { time: chartTimes[i], open: b.open, high: b.high, low: b.low, close: b.close },
+        ),
+      );
+      bag.mainLineSeries.setData(cleanBars.map((b, i) => ({ time: chartTimes[i], value: b.close })));
+      if (computed.bb) {
+        bag.bbUpperSeries?.setData(
+          cleanBars
+            .map((_, i) => (computed.bb!.upper[i] != null ? { time: chartTimes[i], value: computed.bb!.upper[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+        bag.bbLowerSeries?.setData(
+          cleanBars
+            .map((_, i) => (computed.bb!.lower[i] != null ? { time: chartTimes[i], value: computed.bb!.lower[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+        bag.bbBasisSeries?.setData(
+          cleanBars
+            .map((_, i) => (computed.bb!.basis[i] != null ? { time: chartTimes[i], value: computed.bb!.basis[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+        bag.bbFillPrimitive?.setData(
+          cleanBars
+            .map((_, i) => {
+              const up = computed.bb!.upper[i];
+              const lo = computed.bb!.lower[i];
+              return up != null && lo != null ? { time: chartTimes[i], upper: up, lower: lo } : null;
+            })
+            .filter((x): x is { time: Time; upper: number; lower: number } => x !== null),
+        );
+      }
+      for (const ma of computed.maArrays) {
+        if (!ma.config.visible) continue;
+        const entry = bag.maEntries.find((m) => m.id === ma.config.id);
+        entry?.series.setData(
+          cleanBars
+            .map((_, i) => (ma.values[i] != null ? { time: chartTimes[i], value: ma.values[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+      }
+      if (bag.volSeries && indicators.volume.visible) {
+        const vCfg = indicators.volume;
+        bag.volSeries.setData(
+          cleanBars.map((b, i) => {
+            const isUp =
+              vCfg.colorMode === "prevClose"
+                ? b.close >= (i > 0 ? cleanBars[i - 1].close : b.open)
+                : b.close >= b.open;
+            return {
+              time: chartTimes[i],
+              value: b.volume,
+              color: hexToRgba(isUp ? vCfg.upColor : "#e91e63", vCfg.opacity),
+            };
+          }),
+        );
+        if (bag.volMaSeries && computed.volMa) {
+          bag.volMaSeries.setData(
+            cleanBars
+              .map((_, i) => (computed.volMa![i] != null ? { time: chartTimes[i], value: computed.volMa![i]! } : null))
+              .filter((x): x is { time: Time; value: number } => x !== null),
+          );
+        }
+      }
+      if (bag.rsiSeries && computed.rsiData && indicators.rsi.visible) {
+        bag.rsiSeries.setData(
+          cleanBars
+            .map((_, i) => (computed.rsiData!.rsi[i] != null ? { time: chartTimes[i], value: computed.rsiData!.rsi[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+        bag.rsiMaSeries?.setData(
+          cleanBars
+            .map((_, i) => (computed.rsiData!.ma[i] != null ? { time: chartTimes[i], value: computed.rsiData!.ma[i]! } : null))
+            .filter((x): x is { time: Time; value: number } => x !== null),
+        );
+        bag.rsiFillPrimitive?.setData(
+          cleanBars
+            .map((_, i) =>
+              computed.rsiData!.rsi[i] != null
+                ? { time: chartTimes[i], upper: indicators.rsi.upperLevel, lower: indicators.rsi.lowerLevel }
+                : null,
+            )
+            .filter((x): x is { time: Time; upper: number; lower: number } => x !== null),
+        );
+      }
+      const swappedDataset =
+        firstKey !== bag.lastFirstTimeKey || Math.abs(cleanBars.length - prevLen) > 2;
+      if (swappedDataset || (prevLen <= 15 && cleanBars.length > 25 && !userAdjustedRangeRef.current)) {
+        userAdjustedRangeRef.current = false;
+        savedLogicalRangeRef.current = null;
+        applyInitialVisibleRange(chart, timeframe, cleanBars.length, container?.clientWidth);
+      }
+    }
+
+    bag.lastCleanBars = cleanBars;
+    bag.lastLen = cleanBars.length;
+    bag.lastFirstTimeKey = firstKey;
+    bag.lastTailTimeKey = tailKey;
+  }, [cleanBars, chartTimes, computed, indicators, isCloseOnlyIndex, chartReady, symbol, timeframe]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -828,15 +1215,23 @@ export function TradingViewChart({
     const chart = chartRef.current;
     if (!chart) return;
     applyPaneProportions(chart, rsiHeightRatio);
+    let raf2 = 0;
     const raf = requestAnimationFrame(() => {
-      const currentPanes = chart.panes();
-      const h0 = currentPanes[0]?.getHeight();
-      if (typeof h0 === "number" && h0 > 0) {
-        const nextRsi = Math.round(h0 + 6);
-        setPaneOffsets((prev) => (prev.rsiTop === nextRsi ? prev : { rsiTop: nextRsi }));
-      }
+      const syncH = () => {
+        const currentPanes = chart.panes();
+        const h0 = currentPanes[0]?.getHeight();
+        if (typeof h0 === "number" && h0 > 0) {
+          const nextRsi = Math.round(h0 + 6);
+          setPaneOffsets((prev) => (prev.rsiTop === nextRsi ? prev : { rsiTop: nextRsi }));
+        }
+      };
+      syncH();
+      raf2 = requestAnimationFrame(syncH);
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf2);
+    };
   }, [rsiHeightRatio, chartReady]);
 
   const zoomStep = (factor: number) => {
@@ -856,11 +1251,9 @@ export function TradingViewChart({
   const resetZoom = () => {
     const chart = chartRef.current;
     if (!chart) return;
-    const visibleCount = initialVisibleCount(timeframe, cleanBars.length);
-    chart.timeScale().setVisibleLogicalRange({
-      from: Math.max(-1, cleanBars.length - visibleCount - 0.5),
-      to: cleanBars.length + 2.5,
-    });
+    userAdjustedRangeRef.current = false;
+    savedLogicalRangeRef.current = null;
+    applyInitialVisibleRange(chart, timeframe, cleanBars.length, containerRef.current?.clientWidth);
     chart.panes()[0]?.priceScale("right")?.applyOptions({ autoScale: true });
     if (chart.panes().length > 1) {
       chart.panes()[1]?.priceScale("right")?.applyOptions({ autoScale: true });
@@ -875,7 +1268,12 @@ export function TradingViewChart({
   };
 
   return (
-    <div className="tv-chart-stage chart-drawing-stage" ref={stageRef}>
+    <div
+      className="tv-chart-stage chart-drawing-stage"
+      ref={stageRef}
+      data-pinned-index={pinnedIdx ?? ""}
+      data-active-index={activeIdx}
+    >
       {/* Main TradingView Canvas Host */}
       <div ref={containerRef} className="tv-chart-canvas" style={{ touchAction: "none" }} />
       <DrawingLayer
@@ -886,14 +1284,30 @@ export function TradingViewChart({
         candleSeries={chartReady ? candleSeriesRef.current : null}
         stage={stageRef.current}
         ready={chartReady}
+        deselectSignal={drawingDeselectSignal}
+        onToolModeChange={handleDrawingToolModeChange}
+        onDrawingInteraction={handleDrawingInteraction}
       />
 
       {/* Top-Left Legend Overlay: OHLC + Active Price Indicators (Pane 0) */}
       <div className="tv-legend-stack" style={{ pointerEvents: "none" }}>
-        <div className="tv-legend-title">{symbol} · {timeframe} · PSX</div>
+        <div className="tv-legend-title">
+          {symbol} · {timeframe} · PSX
+          {pinnedIdx !== null && cleanBars[pinnedIdx] && (
+            <button
+              type="button"
+              className="tv-pinned-badge"
+              style={{ pointerEvents: "auto", marginLeft: 8 }}
+              onClick={() => setPinnedIdx(null)}
+              title="Clear selected candle (Esc)"
+            >
+              Selected {cleanBars[pinnedIdx].timestamp.slice(0, 10)} ×
+            </button>
+          )}
+        </div>
         {activeReadout && (
           <div className="tv-ohlc-bar">
-            {isCloseOnlyIndex ? (
+            {isCloseOnlyIndex && activeReadout.open === activeReadout.high && activeReadout.high === activeReadout.low && activeReadout.low === activeReadout.close ? (
               <>
                 <span className="tv-ohlc-item">
                   Close <span className={`tv-ohlc-num ${activeReadout.change >= 0 ? "tv-up" : "tv-down"}`}>{activeReadout.close.toFixed(2)}</span>
@@ -1128,8 +1542,8 @@ export function TradingViewChart({
         </button>
         <button
           type="button"
-          onClick={() => chartRef.current?.timeScale().fitContent()}
-          title="Fit All Loaded History"
+          onClick={() => onToggleFocus?.()}
+          title={onToggleFocus ? "Toggle Fullscreen" : "Fit All Loaded History"}
         >
           <Maximize2 size={13} />
         </button>

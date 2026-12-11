@@ -83,6 +83,14 @@
   pointer-events: auto;
   touch-action: manipulation;
 }
+.chart-drawing-overlay .chart-drawing-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
 .chart-drawing-overlay .chart-drawing-item {
   fill: none;
   stroke-linecap: round;
@@ -136,6 +144,22 @@
   .chart-drawing-overlay.is-drawing { pointer-events: none; }
   .chart-drawing-stage .tv-legend-stack,
   .chart-drawing-stage .tv-subpane-legend { left: 12px; }
+}
+
+.tv-pinned-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgba(41, 98, 255, 0.35);
+  border-radius: 3px;
+  background: rgba(41, 98, 255, 0.1);
+  color: #2962ff;
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tv-pinned-badge:hover {
+  background: rgba(41, 98, 255, 0.18);
 }
 
 .chart-text-panel {

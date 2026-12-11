@@ -3035,7 +3035,9 @@ select option { background: #0d1a2a; }
    ======================================================== */
 .tv-light-shell {
   height: 100vh;
+  height: 100dvh;
   max-height: 100vh;
+  max-height: 100dvh;
   overflow: hidden;
   background: #ffffff;
   color: #131722;
@@ -3395,6 +3397,29 @@ select option { background: #0d1a2a; }
   font-size: 13px;
 }
 
+.tv-legend-stack {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: calc(100% - 120px);
+}
+
+.tv-chart-type-select {
+  margin-left: 8px;
+  height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+  border: 1px solid #d5d9e2;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #131722;
+}
+
 .tv-legend-title {
   font-size: 11px;
   font-weight: 400;
@@ -3727,6 +3752,99 @@ body.tv-focus-active .tv-light-main > *:not(.tv-workspace) {
 }
 body.tv-focus-active .tv-light-main {
   height: 100vh;
+}
+
+/* Desktop-only compact TradingView typography & spacing (mobile <= 820px unchanged) */
+@media (min-width: 821px) {
+  .tv-toolbar {
+    height: 34px;
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .tv-toolbar-left {
+    gap: 6px;
+  }
+  .tv-sym-h1 {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .tv-company-meta {
+    font-size: 10.5px;
+    color: #787b86;
+  }
+  .tv-live-price {
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .tv-price-change {
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+  .tv-tf-btn {
+    height: 22px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+  .tv-action-btn,
+  .tv-chart-type-select {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  .tv-chart-type-select {
+    margin-left: 4px;
+    padding: 0 5px;
+  }
+  .tv-open-with-toggle {
+    padding: 1px 3px;
+    margin-right: 2px;
+  }
+  .tv-open-with-label {
+    font-size: 10px;
+    padding: 0 3px;
+  }
+  .tv-open-with-btn {
+    font-size: 10.5px;
+    padding: 1px 5px;
+  }
+  .tv-legend-stack {
+    top: 6px;
+    gap: 1px;
+    max-width: calc(100% - 128px);
+  }
+  .tv-legend-title {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
+  }
+  .tv-ohlc-bar {
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.25;
+    padding: 0 5px 0 0;
+    background: rgba(255, 255, 255, 0.84);
+  }
+  .tv-legend-pill {
+    min-height: 16px;
+    padding: 0 4px 0 0;
+    font-size: 10.5px;
+    line-height: 1.2;
+    background: rgba(255, 255, 255, 0.78);
+  }
+  .tv-legend-label {
+    gap: 4px;
+    font-size: 10.5px;
+  }
+  .tv-legend-val {
+    font-size: 10.5px;
+  }
+  .tv-data-note {
+    font-size: 10px;
+  }
 }
 
 /* Right Watchlist Panel (White TradingView style) */

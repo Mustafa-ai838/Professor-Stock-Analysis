@@ -414,7 +414,7 @@ class PSXLensProviderAdapter:
                                 "Cache-Control": "no-cache, no-store",
                                 "Pragma": "no-cache",
                             },
-                            timeout=12,
+                            timeout=6,
                         )
                         resp.raise_for_status()
                         break
@@ -436,10 +436,12 @@ class PSXLensProviderAdapter:
                 self.__class__._psx_live_memo = (time.monotonic(), today_pkt, result)
                 return result
         except Exception:
+            today_pkt = datetime.now(_PKT).strftime("%Y-%m-%d")
             memo = self.__class__._psx_live_memo
-            if memo is not None and memo[1] == datetime.now(_PKT).strftime("%Y-%m-%d"):
-                return memo[2]
-            return None
+            cached_val = memo[2] if (memo is not None and memo[1] == today_pkt) else None
+            # Negative backoff so transient psx.com.pk timeouts do not stall every parallel stock request
+            self.__class__._psx_live_memo = (time.monotonic() + 15.0, today_pkt, cached_val)
+            return cached_val
 
     def _psx_live_summary(self) -> dict | None:
         """Return live psx.com.pk summary only when its session_date matches today's opened PSX session."""
@@ -1360,7 +1362,7 @@ class PSXLensProviderAdapter:
             "pe_ratio": None,
             "high_52w": _number(range_1y.get("high")),
             "low_52w": _number(range_1y.get("low")),
-            "open": round(prev_close, 2),
+            "open": round(value, 2),
             "high": round(value, 2),
             "low": round(value, 2),
             "previous_close": round(prev_close, 2),
@@ -1629,27 +1631,33 @@ class PSXLensProviderAdapter:
                 continue
             if bar["open"] <= 0 or bar["high"] <= 0 or bar["low"] <= 0 or bar["close"] <= 0:
                 continue
+            dt_str = str(bar["timestamp"])[:10]
             try:
-                iso = datetime.strptime(bar["timestamp"], "%Y-%m-%d").isocalendar()
+                iso = datetime.strptime(dt_str, "%Y-%m-%d").isocalendar()
                 key = (iso.year, iso.week)
             except ValueError:
                 continue
+            op = float(bar["open"])
+            hi = max(float(bar["high"]), op, float(bar["close"]))
+            lo = min(float(bar["low"]), op, float(bar["close"]))
+            cl = float(bar["close"])
+            vol = max(0, int(bar.get("volume") or 0))
             if key not in weekly:
                 order.append(key)
                 weekly[key] = {
-                    "timestamp": bar["timestamp"],
-                    "open": bar["open"],
-                    "high": bar["high"],
-                    "low": bar["low"],
-                    "close": bar["close"],
-                    "volume": bar["volume"],
+                    "timestamp": dt_str,
+                    "open": round(op, 2),
+                    "high": round(hi, 2),
+                    "low": round(lo, 2),
+                    "close": round(cl, 2),
+                    "volume": vol,
                 }
             else:
                 w = weekly[key]
-                w["high"] = max(w["high"], bar["high"])
-                w["low"] = min(w["low"], bar["low"])
-                w["close"] = bar["close"]
-                w["volume"] += bar["volume"]
+                w["high"] = round(max(w["high"], hi), 2)
+                w["low"] = round(min(w["low"], lo), 2)
+                w["close"] = round(cl, 2)
+                w["volume"] += vol
         return [weekly[k] for k in order]
 
     @staticmethod
@@ -1823,8 +1831,10 @@ class PSXLensProviderAdapter:
         data = payload.get("data")
         if not isinstance(data, list):
             raise ProviderUnavailable("PSX Lens price history response is missing its data list.")
-        daily_items = []
+        daily_by_date: dict[str, dict] = {}
         omitted_bars = 0
+        weekend_filtered = 0
+        ohlc_normalized = 0
         for point in data:
             if not isinstance(point, dict):
                 continue
@@ -1834,21 +1844,37 @@ class PSXLensProviderAdapter:
             low = _number(point.get("low"))
             volume = _integer(point.get("volume"))
             date = point.get("date")
-            if not isinstance(date, str) or open_price is None or close is None or volume is None:
+            if not isinstance(date, str) or len(date) < 10 or close is None or close <= 0 or volume is None or volume < 0:
                 omitted_bars += 1
                 continue
-            resolved_high = max(high, open_price, close) if high is not None else max(open_price, close)
-            resolved_low = min(low, open_price, close) if low is not None else min(open_price, close)
-            daily_items.append({
-                "timestamp": date,
+            date_str = date[:10]
+            try:
+                if datetime.strptime(date_str, "%Y-%m-%d").date().weekday() >= 5:
+                    weekend_filtered += 1
+                    continue
+            except ValueError:
+                omitted_bars += 1
+                continue
+            normalized_flag = False
+            if open_price is None or open_price <= 0:
+                open_price = close
+                normalized_flag = True
+            resolved_high = max(high if (high is not None and high > 0) else max(open_price, close), open_price, close)
+            resolved_low = min(low if (low is not None and low > 0) else min(open_price, close), open_price, close)
+            if (high is None or high != resolved_high) or (low is None or low != resolved_low):
+                normalized_flag = True
+            if normalized_flag:
+                ohlc_normalized += 1
+            daily_by_date[date_str] = {
+                "timestamp": date_str,
                 "open": round(open_price, 2),
                 "high": round(resolved_high, 2),
                 "low": round(resolved_low, 2),
                 "close": round(close, 2),
                 "volume": volume,
-            })
+            }
 
-        daily_items.sort(key=lambda b: b["timestamp"])
+        daily_items = [daily_by_date[dt_key] for dt_key in sorted(daily_by_date.keys())]
 
         # Align unadjusted open/high/low with split-adjusted close when PSX Lens back-adjusted close only
         n_bars = len(daily_items)
@@ -1907,11 +1933,38 @@ class PSXLensProviderAdapter:
                     "volume": q_vol if q_vol is not None else 0,
                 })
 
+        last_daily_session = daily_items[-1]["timestamp"][:10] if daily_items else None
+        last_daily_volume = int(daily_items[-1]["volume"] or 0) if daily_items else None
+
         is_intraday = requested in {"5M", "15M", "1H", "4H"}
         if is_intraday:
-            items = self._simulate_intraday_from_daily(normalized, daily_items, requested)
-            freshness_status = "DEMO"
-            high_low_note = "Intraday bars derived from verified PSX daily OHLCV (PSX Lens provides EOD history only)."
+            freshness_status = self._freshness_status(
+                quote_data.get("status"),
+                "STALE" if result.cache_status == "STALE" or quote_result.cache_status == "STALE" else "HIT",
+            )
+            return {
+                "symbol": normalized,
+                "range": requested,
+                "items": [],
+                "omitted_bars": 0,
+                "no_data": True,
+                "message": (
+                    f"Genuine {requested} intraday historical bars are unavailable from PSX Lens / Yahoo (.KA). "
+                    "Switch to 1D, 1W, or 1M for verified historical OHLCV candles."
+                ),
+                "high_low_note": "Intraday bars are never fabricated; PSX Lens provides end-of-day history only.",
+                "data_source": self.source,
+                "last_updated": _timestamp(quote_data.get("timestamp")),
+                "last_session": last_daily_session,
+                "last_session_volume": last_daily_volume,
+                "freshness_status": freshness_status,
+                "cache_status": "STALE" if "STALE" in {result.cache_status, quote_result.cache_status} else result.cache_status,
+                "data_quality": {
+                    "weekend_filtered": weekend_filtered,
+                    "ohlc_normalized": ohlc_normalized,
+                    "adjustment_policy": "unadjusted_exchange",
+                },
+            }
         elif requested == "1W":
             items = self._aggregate_weekly(daily_items)
             freshness_status = self._freshness_status(
@@ -1948,7 +2001,7 @@ class PSXLensProviderAdapter:
             )
             high_low_note = payload.get("high_low_note")
 
-        if not is_intraday and (freshness["freshness_status"] == "STALE" or quote_freshness["freshness_status"] == "STALE"):
+        if freshness["freshness_status"] == "STALE" or quote_freshness["freshness_status"] == "STALE":
             freshness_status = "STALE"
         return {
             "symbol": normalized,
@@ -1956,11 +2009,17 @@ class PSXLensProviderAdapter:
             "items": items,
             "omitted_bars": omitted_bars,
             "high_low_note": high_low_note,
-            "data_source": "DEMO" if is_intraday else self.source,
+            "data_source": self.source,
             "last_updated": _timestamp(quote_data.get("timestamp")),
-            "last_session": data[-1].get("date") if data and isinstance(data[-1], dict) else None,
+            "last_session": last_daily_session,
+            "last_session_volume": last_daily_volume,
             "freshness_status": freshness_status,
             "cache_status": "STALE" if "STALE" in {result.cache_status, quote_result.cache_status} else result.cache_status,
+            "data_quality": {
+                "weekend_filtered": weekend_filtered,
+                "ohlc_normalized": ohlc_normalized,
+                "adjustment_policy": "unadjusted_exchange",
+            },
         }
 
     def indicators(self, symbol: str) -> dict:

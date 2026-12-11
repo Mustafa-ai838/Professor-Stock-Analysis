@@ -48,10 +48,26 @@ class ProfessorStockApiTests(unittest.TestCase):
         self.assertIsNotNone(detail["rsi"])
 
         day = self.client.get("/api/stocks/OGDC/history?range=1D").json()["items"]
+        week = self.client.get("/api/stocks/OGDC/history?range=1W").json()["items"]
+        month = self.client.get("/api/stocks/OGDC/history?range=1M").json()["items"]
         five_years = self.client.get("/api/stocks/OGDC/history?range=5Y").json()["items"]
-        self.assertEqual(len(day), 24)
+        intraday_5m = self.client.get("/api/stocks/OGDC/history?range=5M").json()
+        # Since 59d9bc1, 1D returns full Daily candles (same underlying daily bars as 5Y) rather than 24h intraday stubs
+        self.assertGreaterEqual(len(day), 1200)
+        self.assertEqual(len(day), len(five_years))
         self.assertEqual(day[-1]["close"], detail["price"])
-        self.assertGreaterEqual(len(five_years), 1200)
+        self.assertLess(len(month), len(week))
+        self.assertLess(len(week), len(day))
+        self.assertEqual(week[-1]["close"], detail["price"])
+        self.assertEqual(month[-1]["close"], detail["price"])
+        for bar in (day[-1], week[-1], month[-1]):
+            self.assertGreaterEqual(bar["high"], bar["open"])
+            self.assertGreaterEqual(bar["high"], bar["close"])
+            self.assertLessEqual(bar["low"], bar["open"])
+            self.assertLessEqual(bar["low"], bar["close"])
+            self.assertGreaterEqual(bar["volume"], 0)
+        self.assertTrue(intraday_5m["no_data"])
+        self.assertEqual(intraday_5m["items"], [])
 
         indicators = self.client.get("/api/stocks/OGDC/indicators").json()
         self.assertIsNotNone(indicators["latest_rsi"])

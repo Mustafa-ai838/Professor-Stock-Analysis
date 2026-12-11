@@ -616,12 +616,56 @@ def upsert_daily_closes(
     }
 
 
+SOURCE_PRIORITY = {
+    "PSX_LENS": 5,
+    "psxdata": 4,
+    "backfill": 3,
+    "kaggle": 2,
+}
+
+
+def source_rank(source: str | None) -> int:
+    """Return canonical precedence rank so verified exchange sources outrank legacy untagged rows."""
+    if not source:
+        return 0
+    return SOURCE_PRIORITY.get(source, 1)
+
+
+def normalize_ohlc_values(
+    open_v: float | None,
+    high_v: float | None,
+    low_v: float | None,
+    close_v: float | None,
+    vol_v: int | float | None,
+) -> tuple[float, float, float, float, int, bool] | None:
+    """Validate and repair exchange odd-lot OHLC anomalies while rejecting zero/negative closes."""
+    if close_v is None or close_v <= 0:
+        return None
+    if vol_v is not None and vol_v < 0:
+        return None
+    cl = round(float(close_v), 2)
+    normalized = False
+    if open_v is None or open_v <= 0:
+        op = cl
+        normalized = True
+    else:
+        op = round(float(open_v), 2)
+    raw_hi = round(float(high_v), 2) if (high_v is not None and high_v > 0) else max(op, cl)
+    raw_lo = round(float(low_v), 2) if (low_v is not None and low_v > 0) else min(op, cl)
+    hi = round(max(raw_hi, op, cl), 2)
+    lo = round(min(raw_lo, op, cl), 2)
+    if high_v is None or high_v <= 0 or hi != raw_hi or low_v is None or low_v <= 0 or lo != raw_lo:
+        normalized = True
+    vol = max(0, int(vol_v or 0))
+    return op, hi, lo, cl, vol, normalized
+
+
 def sync_legacy_historical_prices(
     db: Session,
     bars_by_symbol: dict[str, list[tuple[str, float, float, float, float, int]]],
     sector_map: dict[str, str],
 ) -> int:
-    """Keep legacy stocks + historical_prices tables synced for sector stocks cleanly without duplicates."""
+    """Keep legacy stocks + historical_prices tables synced cleanly without duplicate dates."""
     if not bars_by_symbol:
         return 0
 
@@ -632,28 +676,40 @@ def sync_legacy_historical_prices(
     for sym, bars in bars_by_symbol.items():
         if sym == KSE100_SYMBOL or not bars:
             continue
-        sec_name = sector_map.get(sym)
-        if not sec_name:
+        valid_bars: list[tuple[str, float, float, float, float, int]] = []
+        for dt_str, op, hi, lo, cl, vo in bars:
+            dt_key = str(dt_str)[:10]
+            if is_weekend_date(dt_key):
+                continue
+            norm = normalize_ohlc_values(op, hi, lo, cl, vo)
+            if norm is None:
+                continue
+            valid_bars.append((dt_key, norm[0], norm[1], norm[2], norm[3], norm[4]))
+        if not valid_bars:
             continue
-        sector = existing_sectors.get(sec_name)
-        if sector is None:
-            sector = Sector(name=sec_name)
-            db.add(sector)
-            db.flush()
-            existing_sectors[sec_name] = sector
+        valid_bars.sort(key=lambda item: item[0])
 
-        last_close = float(bars[-1][4])
-        prev_close = float(bars[-2][4]) if len(bars) >= 2 else last_close
-        chg_pct = round(((last_close - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
         stock = existing_stocks.get(sym)
+        last_close = float(valid_bars[-1][4])
+        prev_close = float(valid_bars[-2][4]) if len(valid_bars) >= 2 else last_close
+        chg_pct = round(((last_close - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
         if stock is None:
+            sec_name = sector_map.get(sym)
+            if not sec_name:
+                continue
+            sector = existing_sectors.get(sec_name)
+            if sector is None:
+                sector = Sector(name=sec_name)
+                db.add(sector)
+                db.flush()
+                existing_sectors[sec_name] = sector
             stock = Stock(
                 symbol=sym,
                 name=sym,
                 sector_id=sector.id,
                 price=round(last_close, 2),
                 change_pct=chg_pct,
-                volume=int(bars[-1][5] or 0),
+                volume=int(valid_bars[-1][5] or 0),
                 market_cap=0.0,
                 dividend_yield=0.0,
             )
@@ -663,25 +719,36 @@ def sync_legacy_historical_prices(
         else:
             stock.price = round(last_close, 2)
             stock.change_pct = chg_pct
-            if bars[-1][5] > 0:
-                stock.volume = int(bars[-1][5])
+            if valid_bars[-1][5] > 0:
+                stock.volume = int(valid_bars[-1][5])
 
-        min_dt = datetime.strptime(bars[0][0], "%Y-%m-%d")
-        existing_hp = {
-            row.timestamp.strftime("%Y-%m-%d"): row
-            for row in db.scalars(
-                select(HistoricalPrice).where(
-                    HistoricalPrice.stock_id == stock.id,
-                    HistoricalPrice.timestamp >= min_dt,
-                )
-            ).all()
-        }
+        min_dt = datetime.strptime(valid_bars[0][0], "%Y-%m-%d")
+        rows_since_min = db.scalars(
+            select(HistoricalPrice).where(
+                HistoricalPrice.stock_id == stock.id,
+                HistoricalPrice.timestamp >= min_dt,
+            )
+        ).all()
+        existing_hp: dict[str, HistoricalPrice] = {}
+        for row in rows_since_min:
+            dt_key = row.timestamp.strftime("%Y-%m-%d")
+            prev = existing_hp.get(dt_key)
+            if prev is None:
+                existing_hp[dt_key] = row
+                continue
+            if (source_rank(row.source), row.id or 0) >= (source_rank(prev.source), prev.id or 0):
+                db.delete(prev)
+                existing_hp[dt_key] = row
+            else:
+                db.delete(row)
+
         to_add: list[HistoricalPrice] = []
-        for dt_str, op, hi, lo, cl, vo in bars:
+        for dt_str, op, hi, lo, cl, vo in valid_bars:
             row = existing_hp.get(dt_str)
             if row is not None:
-                if abs(row.close - cl) > 0.01:
+                if abs(row.close - cl) > 0.01 or abs(row.open - op) > 0.01 or abs(row.high - hi) > 0.01 or abs(row.low - lo) > 0.01 or (row.source is None):
                     row.open, row.high, row.low, row.close, row.volume = op, hi, lo, cl, vo
+                    row.source = row.source or "PSX_LENS"
                 continue
             to_add.append(
                 HistoricalPrice(
@@ -692,6 +759,7 @@ def sync_legacy_historical_prices(
                     low=lo,
                     close=cl,
                     volume=max(0, int(vo)),
+                    source="PSX_LENS",
                 )
             )
         if to_add:
@@ -700,6 +768,99 @@ def sync_legacy_historical_prices(
 
     db.commit()
     return inserted_total
+
+
+_GAP_CHECK_LAST_MONO: dict[tuple[str, str, str], float] = {}
+_GAP_CHECK_COOLDOWN_SECONDS = 900.0
+
+
+def reconcile_symbol_history_gap(
+    db: Session,
+    stock: Stock,
+    existing_dates: set[str],
+    *,
+    unverified_dates: set[str] | None = None,
+    latest_kse_date: str | None = None,
+    recent_kse_dates: list[str] | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Check PSX Lens / psxdata when a stock lags expected closed sessions or has recent holes."""
+    now_pkt = datetime.now(_PKT)
+    target_fallback, _, _ = compute_max_closed_session_date(None, now_pkt=now_pkt)
+    target_date = max(target_fallback, latest_kse_date or "")
+    latest_sym_date = max(existing_dates, default="")
+    recent_missing = [d for d in (recent_kse_dates or []) if d not in existing_dates]
+    if latest_sym_date >= target_date and not recent_missing:
+        return [], target_date
+
+    cooldown_key = (stock.symbol, latest_sym_date, target_date)
+    now_mono = time.monotonic()
+    last_checked = _GAP_CHECK_LAST_MONO.get(cooldown_key)
+    if client is None and last_checked is not None and (now_mono - last_checked) < _GAP_CHECK_COOLDOWN_SECONDS:
+        return [], target_date
+    _GAP_CHECK_LAST_MONO[cooldown_key] = now_mono
+
+    owns_client = client is None
+    if client is None:
+        client = httpx.Client(
+            timeout=5.0,
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (ProfessorStocks/2.0)"},
+        )
+    try:
+        status_info = fetch_psxlens_market_status(client)
+        max_closed_date, _, _ = compute_max_closed_session_date(status_info, now_pkt=now_pkt)
+        unclosed_missing = [d for d in recent_missing if d <= max_closed_date]
+        if latest_sym_date >= max_closed_date and not unclosed_missing:
+            return [], max_closed_date
+
+        bars = fetch_psxlens_daily(client, stock.symbol, limit=45)
+        max_fetched = max((b[0] for b in bars if b[0] <= max_closed_date), default="")
+        if not bars or max_fetched < max_closed_date:
+            start_fb = max(
+                latest_sym_date,
+                (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=45)).strftime("%Y-%m-%d"),
+            ) if latest_sym_date else (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=45)).strftime("%Y-%m-%d")
+            alt = fetch_psxdata_daily(client, stock.symbol, start_fb, max_closed_date)
+            merged_raw: dict[str, tuple[str, float, float, float, float, int]] = {b[0]: b for b in alt}
+            for b in bars:
+                merged_raw[b[0]] = b
+            bars = [merged_raw[k] for k in sorted(merged_raw.keys())]
+
+        reconciled_tuples: list[tuple[str, float, float, float, float, int]] = []
+        reconciled_dicts: list[dict[str, Any]] = []
+        unverified = unverified_dates or set()
+        for dt_str, op, hi, lo, cl, vo in bars:
+            if dt_str > max_closed_date or is_weekend_date(dt_str):
+                continue
+            if dt_str in existing_dates and dt_str not in unverified:
+                continue
+            norm = normalize_ohlc_values(op, hi, lo, cl, vo)
+            if norm is None:
+                continue
+            n_op, n_hi, n_lo, n_cl, n_vo, _ = norm
+            reconciled_tuples.append((dt_str, n_op, n_hi, n_lo, n_cl, n_vo))
+            reconciled_dicts.append({
+                "timestamp": dt_str,
+                "open": n_op,
+                "high": n_hi,
+                "low": n_lo,
+                "close": n_cl,
+                "volume": n_vo,
+                "_priority": SOURCE_PRIORITY["PSX_LENS"],
+            })
+
+        if reconciled_tuples:
+            try:
+                sync_legacy_historical_prices(db, {stock.symbol: reconciled_tuples}, tracked_sector_stock_map())
+            except Exception:
+                db.rollback()
+        return reconciled_dicts, max_closed_date
+    except Exception:
+        return [], target_date
+    finally:
+        if owns_client:
+            client.close()
 
 
 def seed_eod_json_into_db(
@@ -884,10 +1045,18 @@ def run_eod_catchup(
     client: httpx.Client | None = None,
     now_pkt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Idempotently catch up missing EOD trading days for all 254 sector stocks + KSE-100."""
+    """Idempotently catch up missing EOD trading days for all tracked stocks + KSE-100."""
     started_mono = time.monotonic()
     sector_map = tracked_sector_stock_map()
-    all_symbols = sorted(sector_map.keys())
+    db_stock_symbols: set[str] = set()
+    try:
+        db_stock_symbols = {
+            s for s in db.scalars(select(Stock.symbol)).all()
+            if s and s != KSE100_SYMBOL
+        }
+    except Exception:
+        db_stock_symbols = set()
+    all_symbols = sorted(set(sector_map.keys()) | db_stock_symbols)
     errors: list[str] = []
 
     seed_info = {"seeded_rows": 0, "complete": True}
@@ -999,22 +1168,34 @@ def run_eod_catchup(
         typical_last = statistics.median_low(recent_stale_dates) if recent_stale_dates else (history_before or "2026-11-01")
         missing_sessions_count = sum(1 for d in valid_trading_dates if d > typical_last)
 
+        covered_stale = sum(
+            1
+            for sym in stale_symbols
+            if (
+                (post_close_summary.get(sym) if latest_trading_dt == max_closed_date and not market_is_open else None)
+                or quotes_snap.get(sym)
+                or ("",)
+            )[0] >= latest_trading_dt
+        )
         snap_covers_all_dates = (
             missing_sessions_count <= 1
-            and (
-                (not market_is_open and schedule_note == "after_market_close" and bool(post_close_summary))
-                or any(bar[0] == latest_trading_dt for bar in quotes_snap.values())
-            )
+            and stale_symbols
+            and covered_stale >= max(1, int(len(stale_symbols) * 0.7))
         )
 
-        if stale_symbols and snap_covers_all_dates:
+        still_stale: list[str] = []
+        if stale_symbols:
             for sym in stale_symbols:
                 bar = post_close_summary.get(sym) if latest_trading_dt == max_closed_date and not market_is_open else None
-                if bar is None:
-                    bar = quotes_snap.get(sym)
-                if bar is not None:
+                if bar is None or bar[0] < latest_trading_dt:
+                    snap_bar = quotes_snap.get(sym)
+                    if snap_bar is not None and snap_bar[0] >= latest_trading_dt:
+                        bar = snap_bar
+                if snap_covers_all_dates and bar is not None and bar[0] >= latest_trading_dt:
                     fetched_bars[sym] = [bar]
-        elif stale_symbols:
+                else:
+                    still_stale.append(sym)
+        if still_stale:
             def fetch_sym_catchup(sym: str) -> tuple[str, list[tuple[str, float, float, float, float, int]], str | None]:
                 if time_budget_seconds and (time.monotonic() - started_mono) > (time_budget_seconds - 2.0):
                     return sym, [], "time_budget_paused"
@@ -1050,7 +1231,7 @@ def run_eod_catchup(
 
             workers = 12 if os.getenv("VERCEL") else 10
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                for sym, sym_bars, sym_err in pool.map(fetch_sym_catchup, stale_symbols):
+                for sym, sym_bars, sym_err in pool.map(fetch_sym_catchup, still_stale):
                     if sym_bars:
                         fetched_bars[sym] = sym_bars
                     elif sym_err and sym_err != "time_budget_paused":
@@ -1062,10 +1243,43 @@ def run_eod_catchup(
     upsert_res = upsert_daily_closes(db, fetched_bars, source="PSX_LENS", update_existing=True)
 
     legacy_inserted = 0
-    if sync_legacy_stocks and fetched_bars:
+    if sync_legacy_stocks:
         try:
-            stock_only_bars = {s: b for s, b in fetched_bars.items() if s != KSE100_SYMBOL}
-            legacy_inserted = sync_legacy_historical_prices(db, stock_only_bars, sector_map)
+            stock_only_bars: dict[str, list[tuple[str, float, float, float, float, int]]] = {
+                s: list(b) for s, b in fetched_bars.items() if s != KSE100_SYMBOL
+            }
+            # Also backfill any Stock whose HistoricalPrice lags its SectorDailyClose
+            lag_rows = db.execute(
+                select(Stock.symbol, func.max(HistoricalPrice.timestamp))
+                .outerjoin(HistoricalPrice, HistoricalPrice.stock_id == Stock.id)
+                .where(Stock.symbol != KSE100_SYMBOL)
+                .group_by(Stock.id, Stock.symbol)
+            ).all()
+            hp_last_by_sym = {
+                sym: (dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else (str(dt)[:10] if dt else ""))
+                for sym, dt in lag_rows
+            }
+            behind_syms = [
+                sym for sym, sdc_last in stock_last_dates.items()
+                if sym != KSE100_SYMBOL and sdc_last and hp_last_by_sym.get(sym, "") < sdc_last
+            ]
+            if behind_syms:
+                for sdc in db.scalars(
+                    select(SectorDailyClose)
+                    .where(SectorDailyClose.symbol.in_(behind_syms))
+                    .order_by(SectorDailyClose.symbol.asc(), SectorDailyClose.trade_date.asc())
+                ).all():
+                    hp_last = hp_last_by_sym.get(sdc.symbol, "")
+                    if (hp_last and sdc.trade_date <= hp_last) or source_rank(sdc.source) < 4:
+                        continue
+                    norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume)
+                    if norm is None:
+                        continue
+                    bucket = stock_only_bars.setdefault(sdc.symbol, [])
+                    if not any(item[0] == sdc.trade_date for item in bucket):
+                        bucket.append((sdc.trade_date, norm[0], norm[1], norm[2], norm[3], norm[4]))
+            if stock_only_bars:
+                legacy_inserted = sync_legacy_historical_prices(db, stock_only_bars, sector_map)
         except Exception as err:
             db.rollback()
             errors.append(f"legacy_sync: {err}")

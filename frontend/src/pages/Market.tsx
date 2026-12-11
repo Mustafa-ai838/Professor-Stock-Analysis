@@ -32,6 +32,12 @@ import {
   DEFAULT_INDICATORS_STATE,
   type ChartIndicatorsState,
 } from "../components/chart/indicatorsMath";
+import {
+  createPeriodBaseline,
+  mergeQuoteIntoBars,
+  type LiveQuoteLike,
+  type PeriodVolumeBaseline,
+} from "../components/chart/liveBarMerge";
 
 const TIMEFRAMES = ["5m", "15m", "1H", "4H", "1D", "1W", "1M", "3M", "1Y"] as const;
 const ALL_SECTOR_OPTIONS = [
@@ -688,6 +694,7 @@ export function Market() {
           };
         });
       } else if (selectedQuote) {
+        freshestQuoteRef.current = selectedQuote;
         setSelectedDetail((prev) => {
           if (!prev || prev.symbol.toUpperCase() !== symUpper) return prev;
           return {
@@ -707,6 +714,13 @@ export function Market() {
             no_data: false,
           };
         });
+        setBars((prev) =>
+          mergeQuoteIntoBars(prev, selectedQuote, selectedSymbol, timeframe.toUpperCase(), periodBaselineRef.current),
+        );
+        const quoteUpdatedAt = selectedQuote.updated_at;
+        if (quoteUpdatedAt) {
+          setHistoryMeta((prev) => (prev ? { ...prev, last_updated: quoteUpdatedAt } : prev));
+        }
       }
 
       const checkedIso = batch.checked_at || new Date().toISOString();
@@ -744,14 +758,34 @@ export function Market() {
     // Refresh chart bars while market is open
     if (schedule.marketIsOpen) {
       try {
-        const res = await api.history(selectedSymbol, timeframe.toUpperCase());
+        const tfUpper = timeframe.toUpperCase();
+        const res = await api.history(selectedSymbol, tfUpper);
         if (res.items && res.items.length > 0) {
+          periodBaselineRef.current = createPeriodBaseline(
+            selectedSymbol,
+            tfUpper,
+            res.items,
+            res.last_session,
+            res.last_session_volume,
+          );
+          const qForSymbol =
+            freshestQuoteRef.current?.symbol?.toUpperCase() === selectedSymbol.toUpperCase()
+              ? freshestQuoteRef.current
+              : null;
+          const nextItems = mergeQuoteIntoBars(
+            res.items,
+            qForSymbol,
+            selectedSymbol,
+            tfUpper,
+            periodBaselineRef.current,
+          );
           setBars((prev) => {
-            if (prev.length === res.items.length && prev.length > 0) {
+            if (prev.length === nextItems.length && prev.length > 0) {
               const a = prev[prev.length - 1];
-              const b = res.items[res.items.length - 1];
+              const b = nextItems[nextItems.length - 1];
               if (
                 a.timestamp === b.timestamp &&
+                a.open === b.open &&
                 a.close === b.close &&
                 a.high === b.high &&
                 a.low === b.low &&
@@ -760,9 +794,20 @@ export function Market() {
                 return prev;
               }
             }
-            return res.items;
+            return nextItems;
           });
-          setHistoryMeta((prev) => (prev ? { ...prev, last_updated: res.last_updated } : null));
+          setHistoryMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_updated: res.last_updated || prev.last_updated,
+                  last_session: res.last_session ?? prev.last_session,
+                  last_session_volume: res.last_session_volume ?? prev.last_session_volume,
+                  data_quality: res.data_quality ?? prev.data_quality,
+                  high_low_note: res.high_low_note ?? prev.high_low_note,
+                }
+              : null,
+          );
         }
       } catch {
         // Error already surfaced above if quotes also failed
@@ -817,18 +862,27 @@ export function Market() {
 
   const detailSeqRef = useRef(0);
   const historySeqRef = useRef(0);
+  const freshestQuoteRef = useRef<LiveQuoteLike | null>(null);
+  const periodBaselineRef = useRef<PeriodVolumeBaseline | null>(null);
 
   // Load selected stock header detail instantly from cache when available, then revalidate
   const loadSelectedDetail = useCallback(async () => {
     const seq = ++detailSeqRef.current;
     const cached = api.getCachedStock(selectedSymbol);
     if (cached) {
+      freshestQuoteRef.current = cached;
       setSelectedDetail(cached);
+    } else if (freshestQuoteRef.current?.symbol?.toUpperCase() !== selectedSymbol.toUpperCase()) {
+      freshestQuoteRef.current = null;
     }
     try {
       const detail = await api.stock(selectedSymbol);
       if (detailSeqRef.current === seq) {
+        freshestQuoteRef.current = detail;
         setSelectedDetail(detail);
+        setBars((prev) =>
+          mergeQuoteIntoBars(prev, detail, selectedSymbol, timeframeRef.current.toUpperCase(), periodBaselineRef.current),
+        );
       }
     } catch {
       if (detailSeqRef.current === seq && !cached) {
@@ -933,39 +987,67 @@ export function Market() {
     const cached = api.getCachedHistory(selectedSymbol, tfUpper);
     setChartError("");
     if (cached && cached.items?.length > 0) {
-      setBars(cached.items);
+      periodBaselineRef.current = createPeriodBaseline(
+        selectedSymbol,
+        tfUpper,
+        cached.items,
+        cached.last_session,
+        cached.last_session_volume,
+      );
+      const qForSymbol =
+        freshestQuoteRef.current?.symbol?.toUpperCase() === selectedSymbol.toUpperCase()
+          ? freshestQuoteRef.current
+          : null;
+      setBars(mergeQuoteIntoBars(cached.items, qForSymbol, selectedSymbol, tfUpper, periodBaselineRef.current));
       setHistoryMeta({
         symbol: cached.symbol,
         range: cached.range,
         data_source: cached.data_source,
         last_updated: cached.last_updated,
         last_session: cached.last_session,
+        last_session_volume: cached.last_session_volume,
         omitted_bars: cached.omitted_bars,
         high_low_note: cached.high_low_note,
         freshness_status: cached.freshness_status,
         cache_status: cached.cache_status,
+        data_quality: cached.data_quality,
       });
       setLoadingChart(false);
     } else {
+      periodBaselineRef.current = null;
       setBars([]);
       setLoadingChart(true);
     }
     try {
       const res = await api.history(selectedSymbol, tfUpper);
       if (historySeqRef.current !== seq) return;
-      setBars(res.items ?? []);
+      const items = res.items ?? [];
+      periodBaselineRef.current = createPeriodBaseline(
+        selectedSymbol,
+        tfUpper,
+        items,
+        res.last_session,
+        res.last_session_volume,
+      );
+      const qForSymbol =
+        freshestQuoteRef.current?.symbol?.toUpperCase() === selectedSymbol.toUpperCase()
+          ? freshestQuoteRef.current
+          : null;
+      setBars(mergeQuoteIntoBars(items, qForSymbol, selectedSymbol, tfUpper, periodBaselineRef.current));
       setHistoryMeta({
         symbol: res.symbol,
         range: res.range,
         data_source: res.data_source,
         last_updated: res.last_updated,
         last_session: res.last_session,
+        last_session_volume: res.last_session_volume,
         omitted_bars: res.omitted_bars,
         high_low_note: res.high_low_note,
         no_data: res.no_data,
         message: res.message,
         freshness_status: res.freshness_status,
         cache_status: res.cache_status,
+        data_quality: res.data_quality,
       });
     } catch (err) {
       if (historySeqRef.current !== seq) return;
@@ -1719,8 +1801,22 @@ export function Market() {
                 {listRefreshError || formatDataUnavailableLabel(chartStatusTime)}
               </span>
             )}
+            {!listRefreshError &&
+              !isSourceStale &&
+              Boolean(historyMeta?.data_quality?.missing_recent_sessions?.length) && (
+                <span
+                  className="tv-wl-error-chip"
+                  title={`Missing recent session(s): ${historyMeta?.data_quality?.missing_recent_sessions?.join(", ")}`}
+                >
+                  {`Incomplete: ${historyMeta?.data_quality?.missing_recent_sessions?.length} gap`}
+                </span>
+              )}
             {!listRefreshError && !isSourceStale && !schedule.marketIsOpen && (
-              <span className="tv-wl-closed-chip" style={{ fontSize: "11px", color: "#64748b", marginLeft: "6px" }}>
+              <span
+                className="tv-wl-closed-chip"
+                style={{ fontSize: "11px", color: "#64748b", marginLeft: "6px" }}
+                title={historyMeta?.high_low_note || undefined}
+              >
                 {formatMarketClosedLabel(chartStatusTime)}
               </span>
             )}
@@ -1782,7 +1878,7 @@ export function Market() {
               value={chartType}
               onChange={(e) => setChartType(e.target.value as "candles" | "line")}
               title="Chart type"
-              style={{ marginLeft: 8, padding: "2px 6px", fontSize: 12 }}
+              className="tv-chart-type-select"
             >
               <option value="candles">Candles</option>
               <option value="line">Line</option>
@@ -1853,13 +1949,15 @@ export function Market() {
                     ? "No data available for KSE-100"
                     : `No historical price data available for ${selectedSymbol}.`)}
               </p>
-              {isKse100Symbol(selectedSymbol) && timeframe !== "1D" && (
+              {(isKse100Symbol(selectedSymbol) || historyMeta?.no_data) && timeframe !== "1D" && (
                 <button
                   type="button"
                   className="tv-btn-primary"
                   onClick={() => handleSelectTimeframe("1D")}
                 >
-                  Switch to 1D Daily (Real KSE-100 Data)
+                  {isKse100Symbol(selectedSymbol)
+                    ? "Switch to 1D Daily (Real KSE-100 Data)"
+                    : "Switch to 1D Daily (Verified OHLCV)"}
                 </button>
               )}
             </div>
@@ -1879,6 +1977,17 @@ export function Market() {
                 onOpenSettings={setSettingsTarget}
                 onRemoveMa={handleRemoveMa}
                 onToggleIndicator={handleToggleIndicator}
+                onToggleFocus={() => {
+                  const next = !focusMode;
+                  setFocusMode(next);
+                  persistPanelState(rightPanelRef.current, next);
+                  const el = document.querySelector(".tv-workspace") as HTMLElement | null;
+                  if (next && el && document.fullscreenEnabled) {
+                    el.requestFullscreen?.().catch(() => {});
+                  } else if (!next && document.fullscreenElement) {
+                    document.exitFullscreen?.().catch(() => {});
+                  }
+                }}
               />
             </Suspense>
           )}

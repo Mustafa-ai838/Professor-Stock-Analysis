@@ -96,18 +96,30 @@ export interface MarketOverview {
   session_date?: string | null;
 }
 
+export interface HistoryDataQuality {
+  duplicates_removed?: number;
+  weekend_filtered?: number;
+  ohlc_normalized?: number;
+  reconciled_sessions?: string[];
+  missing_recent_sessions?: string[];
+  adjustment_policy?: string;
+  intraday_source?: string;
+}
+
 export interface HistoryResponse {
   symbol: string;
   range: string;
   data_source: string;
   last_updated: string | null;
   last_session?: string | null;
+  last_session_volume?: number | null;
   omitted_bars?: number;
   high_low_note?: string | null;
   no_data?: boolean;
   message?: string | null;
   freshness_status?: FreshnessStatus;
   cache_status?: string;
+  data_quality?: HistoryDataQuality | null;
   items: PricePoint[];
 }
 

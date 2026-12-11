@@ -2,6 +2,7 @@ import copy
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -68,13 +69,32 @@ class MarketDataCache:
         self._config = config
         self._max_entries = max_entries
         self._entries: dict[str, _CacheEntry] = {}
-        self._locks = tuple(threading.RLock() for _ in range(64))
+        self._key_locks: dict[str, tuple[threading.RLock, int]] = {}
         self._failure_counts: dict[str, int] = {}
         self._failure_until: dict[str, float] = {}
         self._guard = threading.RLock()
 
-    def _key_lock(self, key: str) -> threading.RLock:
-        return self._locks[hash(key) % len(self._locks)]
+    @contextmanager
+    def _key_lock(self, key: str):
+        with self._guard:
+            entry = self._key_locks.get(key)
+            if entry is None:
+                lock = threading.RLock()
+                refs = 0
+            else:
+                lock, refs = entry
+            self._key_locks[key] = (lock, refs + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._guard:
+                cur = self._key_locks.get(key)
+                if cur is not None and cur[0] is lock:
+                    if cur[1] <= 1:
+                        self._key_locks.pop(key, None)
+                    else:
+                        self._key_locks[key] = (lock, cur[1] - 1)
 
     def _freshness_status(self, last_updated: str | None, force_stale: bool = False) -> str:
         if force_stale or last_updated is None:

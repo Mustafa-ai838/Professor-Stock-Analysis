@@ -23,6 +23,7 @@ from ..models import (
     PriceAlert,
     ScreenerSetting,
     Sector,
+    SectorDailyClose,
     Stock,
     StockNote,
     User,
@@ -79,7 +80,14 @@ from ..services.market_state import (
 )
 from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
 from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe_metrics_map, hydrate_tf_cache_from_snapshot
-from ..services.eod_history import get_db_history_last_date, run_eod_catchup
+from ..services.eod_history import (
+    get_db_history_last_date,
+    is_weekend_date,
+    normalize_ohlc_values,
+    reconcile_symbol_history_gap,
+    run_eod_catchup,
+    source_rank,
+)
 from ..services.sector_mapping import gics_sector_for, matches_sector_filter
 from ..services.sector_returns import _extract_bundle_overlay, get_sector_returns_payload
 from ..services.user_settings import (
@@ -751,73 +759,572 @@ def stock_history(
 ):
     _no_store(response)
     requested = range.upper()
+    normalized_symbol = symbol.upper()
     days = RANGE_DAYS.get(requested)
     if days is None:
         raise HTTPException(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, 5Y, or ALL.",
         )
-    if _uses_psx_lens() and requested in {"5M", "15M", "1H", "4H"}:
+    is_kse100 = normalized_symbol in {"KSE100", "KSE-100"}
+    if _uses_psx_lens() and is_kse100 and requested in {"5M", "15M", "1H", "4H"}:
         try:
-            return provider.history(symbol.upper(), requested)
+            return provider.history(normalized_symbol, requested)
         except ProviderNotFound as error:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {symbol.upper()} was not found.") from error
+            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
         except DataUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
 
-    def load_history():
-        stock = db.scalar(select(Stock).where(Stock.symbol == symbol.upper()))
+    if _uses_psx_lens() and is_kse100:
+        def load_kse100_history():
+            from ..services.psx_provider import PSXLensProviderAdapter
+
+            sdc_rows = db.scalars(
+                select(SectorDailyClose)
+                .where(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"]))
+                .order_by(SectorDailyClose.trade_date.asc(), SectorDailyClose.id.asc())
+            ).all()
+
+            daily_by_date: dict[str, dict] = {}
+            duplicates_removed = 0
+            weekend_filtered = 0
+            omitted_bars = 0
+            reconciled_sessions: list[str] = []
+
+            for sdc in sdc_rows:
+                dt_str = str(sdc.trade_date)[:10]
+                try:
+                    if is_weekend_date(dt_str):
+                        weekend_filtered += 1
+                        continue
+                except ValueError:
+                    omitted_bars += 1
+                    continue
+                norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume or 0)
+                if norm is None:
+                    omitted_bars += 1
+                    continue
+                op, hi, lo, cl, vol, was_norm = norm
+                rank = (
+                    source_rank(sdc.source),
+                    1 if hi > lo else 0,
+                    1 if (sdc.open is not None and sdc.open > 0) else 0,
+                    int(sdc.id or 0),
+                )
+                existing = daily_by_date.get(dt_str)
+                if existing is not None:
+                    duplicates_removed += 1
+                    if rank <= existing["_rank"]:
+                        continue
+                daily_by_date[dt_str] = {
+                    "timestamp": dt_str,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cl,
+                    "volume": vol,
+                    "_priority": rank[0],
+                    "_rank": rank,
+                    "_normalized": was_norm,
+                }
+
+            upstream_error: str | None = None
+            upstream_cache_status = "MISS"
+            live_quote_ts: str | None = None
+            live_quote_freshness: str | None = None
+            upstream_last_session = ""
+
+            try:
+                upstream = provider.history("KSE100", "1D")
+            except ProviderNotFound as error:
+                if not daily_by_date:
+                    raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
+                upstream = None
+                upstream_error = str(error)
+            except (DataUnavailable, ProviderUnavailable) as error:
+                if not daily_by_date:
+                    raise DataUnavailable(str(error)) from error
+                upstream = None
+                upstream_error = str(error)
+
+            if isinstance(upstream, dict):
+                upstream_cache_status = str(upstream.get("cache_status") or "MISS")
+                live_quote_ts = upstream.get("last_updated")
+                live_quote_freshness = upstream.get("freshness_status")
+                upstream_last_session = str(upstream.get("last_session") or "")[:10]
+                for pt in upstream.get("items") or []:
+                    if not isinstance(pt, dict):
+                        continue
+                    dt_str = str(pt.get("timestamp") or "")[:10]
+                    try:
+                        if not dt_str or is_weekend_date(dt_str):
+                            continue
+                    except ValueError:
+                        continue
+                    norm = normalize_ohlc_values(pt.get("open"), pt.get("high"), pt.get("low"), pt.get("close"), pt.get("volume") or 0)
+                    if norm is None:
+                        continue
+                    op, hi, lo, cl, vol, was_norm = norm
+                    existing = daily_by_date.get(dt_str)
+                    if existing is None:
+                        daily_by_date[dt_str] = {
+                            "timestamp": dt_str,
+                            "open": op,
+                            "high": hi,
+                            "low": lo,
+                            "close": cl,
+                            "volume": vol,
+                            "_priority": 5,
+                            "_rank": (5, 1 if hi > lo else 0, 1, 0),
+                            "_normalized": was_norm,
+                        }
+                        reconciled_sessions.append(dt_str)
+                    elif existing["high"] > existing["low"]:
+                        if dt_str == upstream_last_session or live_quote_freshness == "LIVE":
+                            existing["high"] = round(max(existing["high"], hi, cl), 2)
+                            existing["low"] = round(min(existing["low"], lo, cl), 2)
+                            existing["close"] = cl
+                            existing["volume"] = max(existing["volume"], vol)
+                    else:
+                        if hi > lo or dt_str >= upstream_last_session or cl != existing["close"]:
+                            daily_by_date[dt_str] = {
+                                "timestamp": dt_str,
+                                "open": op,
+                                "high": hi,
+                                "low": lo,
+                                "close": cl,
+                                "volume": vol,
+                                "_priority": 5,
+                                "_rank": (5, 1 if hi > lo else 0, 1, 0),
+                                "_normalized": was_norm,
+                            }
+
+            try:
+                q = provider._quote("KSE100") if hasattr(provider, "_quote") else None
+            except Exception:
+                q = None
+            if isinstance(q, tuple):
+                q = q[0]
+            if isinstance(q, dict):
+                q_date = str(q.get("last_traded") or "")[:10]
+                q_price = q.get("price")
+                if q_date and q_price is not None and float(q_price) > 0:
+                    try:
+                        valid_q_date = not is_weekend_date(q_date)
+                    except ValueError:
+                        valid_q_date = False
+                    if valid_q_date:
+                        q_val = round(float(q_price), 2)
+                        q_open = float(q["open"]) if q.get("open") is not None and float(q["open"]) > 0 else q_val
+                        q_high = max(float(q["high"]) if q.get("high") is not None and float(q["high"]) > 0 else q_val, q_open, q_val)
+                        q_low = min(float(q["low"]) if q.get("low") is not None and float(q["low"]) > 0 else q_val, q_open, q_val)
+                        existing = daily_by_date.get(q_date)
+                        if existing is None:
+                            daily_by_date[q_date] = {
+                                "timestamp": q_date,
+                                "open": round(q_open, 2),
+                                "high": round(q_high, 2),
+                                "low": round(q_low, 2),
+                                "close": q_val,
+                                "volume": 0,
+                                "_priority": 6,
+                                "_rank": (6, 1 if q_high > q_low else 0, 1, 0),
+                                "_normalized": False,
+                            }
+                            if q_date not in reconciled_sessions:
+                                reconciled_sessions.append(q_date)
+                        else:
+                            existing["high"] = round(max(existing["high"], q_high, q_val), 2)
+                            existing["low"] = round(min(existing["low"], q_low, q_val), 2)
+                            existing["close"] = q_val
+                        live_quote_ts = q.get("updated_at") or q.get("timestamp") or live_quote_ts
+                        if q.get("freshness_status") == "LIVE" or q.get("status") == "live":
+                            live_quote_freshness = "LIVE"
+                        elif live_quote_freshness is None and q.get("freshness_status"):
+                            live_quote_freshness = q.get("freshness_status")
+
+            ohlc_normalized = sum(1 for bar in daily_by_date.values() if bar.get("_normalized"))
+            daily_items = [
+                {
+                    "timestamp": daily_by_date[dt_key]["timestamp"],
+                    "open": daily_by_date[dt_key]["open"],
+                    "high": daily_by_date[dt_key]["high"],
+                    "low": daily_by_date[dt_key]["low"],
+                    "close": daily_by_date[dt_key]["close"],
+                    "volume": daily_by_date[dt_key]["volume"],
+                }
+                for dt_key in sorted(daily_by_date.keys())
+            ]
+            last_daily_session = str(daily_items[-1]["timestamp"])[:10] if daily_items else None
+            last_daily_volume = int(daily_items[-1]["volume"] or 0) if daily_items else None
+
+            if requested == "1W":
+                agg = getattr(provider, "_aggregate_weekly", PSXLensProviderAdapter._aggregate_weekly)
+                items_raw = agg(daily_items)
+            elif requested == "1M":
+                agg = getattr(provider, "_aggregate_monthly", PSXLensProviderAdapter._aggregate_monthly)
+                items_raw = agg(daily_items)
+            elif requested == "3M":
+                agg = getattr(provider, "_aggregate_quarterly", PSXLensProviderAdapter._aggregate_quarterly)
+                items_raw = agg(daily_items)
+            elif requested == "1Y":
+                agg = getattr(provider, "_aggregate_yearly", PSXLensProviderAdapter._aggregate_yearly)
+                items_raw = agg(daily_items)
+            else:
+                items_raw = daily_items
+
+            items = [
+                {
+                    "timestamp": (
+                        _utc_iso(datetime.strptime(str(p["timestamp"])[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc))
+                        if "T" not in str(p["timestamp"])
+                        else _utc_iso(datetime.fromisoformat(str(p["timestamp"]).replace("Z", "+00:00")))
+                    ),
+                    "open": p["open"],
+                    "high": p["high"],
+                    "low": p["low"],
+                    "close": p["close"],
+                    "volume": p["volume"],
+                }
+                for p in items_raw
+            ]
+            has_intraday_ohlc = any(b["high"] > b["low"] for b in daily_items)
+            payload = {
+                "symbol": "KSE100",
+                "range": requested,
+                "items": items,
+                "omitted_bars": omitted_bars,
+                "no_data": len(items) == 0,
+                "message": "No data available for KSE-100" if not items else None,
+                "high_low_note": (
+                    "Historical KSE-100 index sessions combine verified PSX index closes (2016-present) with PSX / PSX Lens updates; older archives contain closing levels only."
+                    if items
+                    else "No data available for KSE-100"
+                ),
+                "data_source": f"{provider.source}_DB_FALLBACK" if upstream_error else provider.source,
+                "last_session": last_daily_session,
+                "last_session_volume": last_daily_volume,
+                "last_updated": live_quote_ts or (
+                    _utc_iso(datetime.strptime(last_daily_session, "%Y-%m-%d").replace(tzinfo=timezone.utc))
+                    if last_daily_session
+                    else utc_now_iso()
+                ),
+                "data_quality": {
+                    "duplicates_removed": duplicates_removed,
+                    "weekend_filtered": weekend_filtered,
+                    "ohlc_normalized": ohlc_normalized,
+                    "reconciled_sessions": sorted(reconciled_sessions),
+                    "adjustment_policy": "unadjusted_exchange",
+                    "index_history_mode": "mixed_ohlc_and_close_only" if has_intraday_ohlc else "close_only",
+                },
+            }
+            if upstream_error:
+                payload["freshness_status"] = "STALE"
+                payload["cache_status"] = "STALE"
+                payload["fallback_mode"] = "DB_FALLBACK"
+            elif live_quote_freshness:
+                payload["freshness_status"] = live_quote_freshness
+                if upstream_cache_status == "STALE":
+                    payload["cache_status"] = "STALE"
+            return payload
+
+        category = "quote" if requested in {"1D", "1W", "1M", "3M", "1Y"} else "historical"
+        return _cached_response(f"history:KSE100:{requested}", category, load_kse100_history)
+
+    if requested in {"5M", "15M", "1H", "4H"}:
+        if is_kse100:
+            return {
+                "symbol": "KSE100",
+                "range": requested,
+                "items": [],
+                "no_data": True,
+                "message": "No data available for KSE-100",
+                "data_source": provider.source,
+                "last_updated": utc_now_iso(),
+            }
+        stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
         if stock is None:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {symbol.upper()} was not found.")
+            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
+
+        def load_intraday():
+            candles = build_intraday_candles(db, stock.symbol, requested) if requested in {"1H", "4H"} else []
+            if candles:
+                return {
+                    "symbol": stock.symbol,
+                    "range": requested,
+                    "items": candles,
+                    "data_source": f"{provider.source}_TICKS" if _uses_psx_lens() else "INTRADAY_TICKS",
+                    "last_session": str(candles[-1]["timestamp"])[:10],
+                    "last_session_volume": int(candles[-1].get("volume") or 0),
+                    "last_updated": _utc_iso(stock.updated_at),
+                    "no_data": False,
+                    "high_low_note": f"Genuine {requested} bars built strictly from collected PSX intraday market snapshots.",
+                    "data_quality": {
+                        "adjustment_policy": "unadjusted_exchange",
+                        "intraday_source": "collected_ticks",
+                    },
+                }
+            detail_msg = (
+                f"Genuine {requested} intraday bars are unavailable from PSX Lens / Yahoo (.KA) until intraday snapshots accumulate for {stock.symbol}."
+                if requested in {"1H", "4H"}
+                else f"Genuine {requested} historical intraday bars are not provided by PSX Lens or Yahoo Finance (.KA)."
+            )
+            return {
+                "symbol": stock.symbol,
+                "range": requested,
+                "items": [],
+                "no_data": True,
+                "message": f"{detail_msg} Switch to 1D, 1W, or 1M for verified historical OHLCV candles.",
+                "high_low_note": "Intraday bars are never fabricated or simulated from daily prices.",
+                "data_source": provider.source,
+                "last_session": None,
+                "last_session_volume": None,
+                "last_updated": _utc_iso(stock.updated_at),
+                "data_quality": {
+                    "adjustment_policy": "unadjusted_exchange",
+                    "intraday_source": "unavailable",
+                },
+            }
+
+        return _cached_response(f"history:{normalized_symbol}:{requested}", "quote", load_intraday)
+
+    def load_history():
+        from ..services.psx_provider import PSXLensProviderAdapter
+
+        stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
+        if stock is None:
+            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
         rows = db.scalars(
-            select(HistoricalPrice).where(HistoricalPrice.stock_id == stock.id)
-            .order_by(HistoricalPrice.timestamp.asc())
+            select(HistoricalPrice)
+            .where(HistoricalPrice.stock_id == stock.id)
+            .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
         ).all()
+
+        daily_by_date: dict[str, dict] = {}
+        duplicates_removed = 0
+        weekend_filtered = 0
+        ohlc_normalized = 0
+        omitted_bars = 0
+
+        for point in rows:
+            dt_str = (
+                point.timestamp.strftime("%Y-%m-%d")
+                if hasattr(point.timestamp, "strftime")
+                else str(point.timestamp)[:10]
+            )
+            try:
+                if is_weekend_date(dt_str):
+                    weekend_filtered += 1
+                    continue
+            except ValueError:
+                omitted_bars += 1
+                continue
+            norm = normalize_ohlc_values(point.open, point.high, point.low, point.close, point.volume)
+            if norm is None:
+                omitted_bars += 1
+                continue
+            op, hi, lo, cl, vol, was_norm = norm
+            rank = (
+                source_rank(point.source),
+                1 if (point.flag or 0) == 0 else 0,
+                1 if (point.open is not None and point.open > 0) else 0,
+                int(point.id or 0),
+            )
+            existing = daily_by_date.get(dt_str)
+            if existing is not None:
+                duplicates_removed += 1
+                if rank <= existing["_rank"]:
+                    continue
+            daily_by_date[dt_str] = {
+                "timestamp": dt_str,
+                "open": op,
+                "high": hi,
+                "low": lo,
+                "close": cl,
+                "volume": vol,
+                "_priority": rank[0],
+                "_rank": rank,
+                "_normalized": was_norm,
+            }
+
+        reconciled_sessions: list[str] = []
+        latest_verified_hp = max(
+            (dt for dt, bar in daily_by_date.items() if bar["_priority"] >= 4),
+            default="",
+        )
+        sdc_query = select(SectorDailyClose).where(SectorDailyClose.symbol == stock.symbol)
+        if latest_verified_hp:
+            sdc_query = sdc_query.where(SectorDailyClose.trade_date > latest_verified_hp)
+        sdc_rows = db.scalars(sdc_query.order_by(SectorDailyClose.trade_date.asc())).all()
+        for sdc in sdc_rows:
+            dt_str = str(sdc.trade_date)[:10]
+            try:
+                if is_weekend_date(dt_str):
+                    continue
+            except ValueError:
+                continue
+            sdc_prio = source_rank(sdc.source)
+            if latest_verified_hp and sdc_prio < 4:
+                continue
+            norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume)
+            if norm is None:
+                continue
+            op, hi, lo, cl, vol, was_norm = norm
+            existing = daily_by_date.get(dt_str)
+            if existing is None:
+                daily_by_date[dt_str] = {
+                    "timestamp": dt_str,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cl,
+                    "volume": vol,
+                    "_priority": sdc_prio,
+                    "_rank": (sdc_prio, 1, 1 if sdc.open and sdc.open > 0 else 0, 0),
+                    "_normalized": was_norm,
+                }
+                reconciled_sessions.append(dt_str)
+            elif existing["_priority"] == 0 and sdc_prio > 0 and sdc.open is not None and sdc.open > 0:
+                daily_by_date[dt_str] = {
+                    "timestamp": dt_str,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cl,
+                    "volume": vol,
+                    "_priority": sdc_prio,
+                    "_rank": (sdc_prio, 1, 1, 0),
+                    "_normalized": was_norm,
+                }
+                reconciled_sessions.append(dt_str)
+
+        recent_kse_dates = [
+            str(d)[:10]
+            for d in db.scalars(
+                select(SectorDailyClose.trade_date)
+                .where(SectorDailyClose.symbol == "KSE100")
+                .order_by(SectorDailyClose.trade_date.desc())
+                .limit(20)
+            ).all()
+            if d
+        ]
+        latest_kse_date = recent_kse_dates[0] if recent_kse_dates else None
+
+        if _uses_psx_lens():
+            existing_dates = set(daily_by_date.keys())
+            unverified_dates = {dt for dt, bar in daily_by_date.items() if bar["_priority"] == 0}
+            new_bars, _ = reconcile_symbol_history_gap(
+                db,
+                stock,
+                existing_dates,
+                unverified_dates=unverified_dates,
+                latest_kse_date=latest_kse_date,
+                recent_kse_dates=recent_kse_dates,
+            )
+            for nb in new_bars:
+                dt_str = nb["timestamp"][:10]
+                prio = nb.get("_priority", 5)
+                daily_by_date[dt_str] = {
+                    "timestamp": dt_str,
+                    "open": nb["open"],
+                    "high": nb["high"],
+                    "low": nb["low"],
+                    "close": nb["close"],
+                    "volume": nb["volume"],
+                    "_priority": prio,
+                    "_rank": (prio, 1, 1, 0),
+                    "_normalized": False,
+                }
+                if dt_str not in reconciled_sessions:
+                    reconciled_sessions.append(dt_str)
+
+        ohlc_normalized = sum(1 for bar in daily_by_date.values() if bar.get("_normalized"))
         daily_items = [
             {
-                "timestamp": point.timestamp.isoformat() if hasattr(point.timestamp, "isoformat") else str(point.timestamp)[:10],
-                "open": point.open,
-                "high": point.high,
-                "low": point.low,
-                "close": point.close,
-                "volume": point.volume,
+                "timestamp": daily_by_date[dt_key]["timestamp"],
+                "open": daily_by_date[dt_key]["open"],
+                "high": daily_by_date[dt_key]["high"],
+                "low": daily_by_date[dt_key]["low"],
+                "close": daily_by_date[dt_key]["close"],
+                "volume": daily_by_date[dt_key]["volume"],
             }
-            for point in rows
-            if point.open is not None and point.high is not None and point.low is not None and point.close is not None
-            and point.open > 0 and point.high > 0 and point.low > 0 and point.close > 0
+            for dt_key in sorted(daily_by_date.keys())
         ]
-        # Append today's live quote if today is not already in history
+
+        # Append or update live quote for current trading session if valid
         try:
             q = provider._quote(stock.symbol) if hasattr(provider, "_quote") else None
         except Exception:
             q = None
         if isinstance(q, tuple):
             q = q[0]
+        live_quote_ts = None
+        live_quote_freshness = None
+        q_date = ""
         if isinstance(q, dict):
             q_date = (q.get("last_traded") or "")[:10]
             q_price = q.get("price")
-            if q_date and q_price is not None and (not daily_items or daily_items[-1]["timestamp"] < q_date):
-                daily_items.append({
-                    "timestamp": q_date,
-                    "open": q.get("open") if q.get("open") is not None else q_price,
-                    "high": max(q.get("high") if q.get("high") is not None else q_price, q_price),
-                    "low": min(q.get("low") if q.get("low") is not None else q_price, q_price),
-                    "close": q_price,
-                    "volume": q.get("volume") if q.get("volume") is not None else 0,
-                })
-        if requested in {"1W"}:
-            items_raw = provider._aggregate_weekly(daily_items)
-        elif requested in {"1M"}:
-            items_raw = provider._aggregate_monthly(daily_items)
-        elif requested in {"3M"}:
-            items_raw = provider._aggregate_quarterly(daily_items)
-        elif requested in {"1Y"}:
-            items_raw = provider._aggregate_yearly(daily_items)
+            q_open = q.get("open")
+            q_high = q.get("high")
+            q_low = q.get("low")
+            q_vol = q.get("volume")
+            if q_date and q_price is not None and q_price > 0:
+                last_ts = str(daily_items[-1]["timestamp"])[:10] if daily_items else ""
+                safe_open = float(q_open) if q_open is not None and q_open > 0 else float(q_price)
+                safe_high = max(float(q_high) if q_high is not None and q_high > 0 else float(q_price), safe_open, float(q_price))
+                safe_low = min(float(q_low) if q_low is not None and q_low > 0 else float(q_price), safe_open, float(q_price))
+                safe_vol = int(q_vol) if q_vol is not None and q_vol >= 0 else 0
+                if not daily_items or last_ts < q_date:
+                    daily_items.append({
+                        "timestamp": q_date,
+                        "open": round(safe_open, 2),
+                        "high": round(safe_high, 2),
+                        "low": round(safe_low, 2),
+                        "close": round(float(q_price), 2),
+                        "volume": safe_vol,
+                    })
+                elif last_ts == q_date:
+                    current = daily_items[-1]
+                    if q_open is not None and q_open > 0 and (current.get("open") or 0) <= 0:
+                        current["open"] = round(float(q_open), 2)
+                    current["high"] = round(max(float(current["high"]), safe_high, float(current["open"])), 2)
+                    current["low"] = round(min(float(current["low"]), safe_low, float(current["open"])), 2)
+                    current["close"] = round(float(q_price), 2)
+                    current["volume"] = max(int(current.get("volume") or 0), safe_vol)
+                live_quote_ts = q.get("updated_at") or q.get("timestamp")
+                live_quote_freshness = q.get("freshness_status") or ("LIVE" if q.get("status") == "live" else None)
+
+        last_daily_session = str(daily_items[-1]["timestamp"])[:10] if daily_items else None
+        last_daily_volume = int(daily_items[-1]["volume"] or 0) if daily_items else None
+        present_dates = {str(b["timestamp"])[:10] for b in daily_items}
+        missing_recent = (
+            sorted(d for d in recent_kse_dates if d not in present_dates and d != q_date)
+            if len(daily_items) >= 5 and recent_kse_dates
+            else []
+        )
+
+        if requested == "1W":
+            agg = getattr(provider, "_aggregate_weekly", PSXLensProviderAdapter._aggregate_weekly)
+            items_raw = agg(daily_items)
+        elif requested == "1M":
+            agg = getattr(provider, "_aggregate_monthly", PSXLensProviderAdapter._aggregate_monthly)
+            items_raw = agg(daily_items)
+        elif requested == "3M":
+            agg = getattr(provider, "_aggregate_quarterly", PSXLensProviderAdapter._aggregate_quarterly)
+            items_raw = agg(daily_items)
+        elif requested == "1Y":
+            agg = getattr(provider, "_aggregate_yearly", PSXLensProviderAdapter._aggregate_yearly)
+            items_raw = agg(daily_items)
         else:
             items_raw = daily_items
+
         items = [
             {
-                "timestamp": _utc_iso(__import__("datetime").datetime.strptime(str(p["timestamp"])[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)) if "T" not in str(p["timestamp"]) else _utc_iso(__import__("datetime").datetime.fromisoformat(str(p["timestamp"]).replace("Z","+00:00"))),
+                "timestamp": (
+                    _utc_iso(datetime.strptime(str(p["timestamp"])[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc))
+                    if "T" not in str(p["timestamp"])
+                    else _utc_iso(datetime.fromisoformat(str(p["timestamp"]).replace("Z", "+00:00")))
+                ),
                 "open": p["open"],
                 "high": p["high"],
                 "low": p["low"],
@@ -826,16 +1333,30 @@ def stock_history(
             }
             for p in items_raw
         ]
-        return {
+        payload = {
             "symbol": stock.symbol,
             "range": requested,
             "items": items,
+            "omitted_bars": omitted_bars,
             "data_source": provider.source,
-            "last_updated": _utc_iso(stock.updated_at),
+            "last_session": last_daily_session,
+            "last_session_volume": last_daily_volume,
+            "last_updated": live_quote_ts or _utc_iso(stock.updated_at),
+            "data_quality": {
+                "duplicates_removed": duplicates_removed,
+                "weekend_filtered": weekend_filtered,
+                "ohlc_normalized": ohlc_normalized,
+                "reconciled_sessions": sorted(reconciled_sessions),
+                "missing_recent_sessions": missing_recent,
+                "adjustment_policy": "unadjusted_exchange",
+            },
         }
+        if live_quote_freshness:
+            payload["freshness_status"] = live_quote_freshness
+        return payload
 
-    category = "quote" if requested == "1D" else "historical"
-    return _cached_response(f"history:{symbol.upper()}:{requested}", category, load_history)
+    category = "quote" if requested in {"1D", "1W", "1M", "3M", "1Y"} else "historical"
+    return _cached_response(f"history:{normalized_symbol}:{requested}", category, load_history)
 
 
 @router.get("/stocks/{symbol}/indicators")
@@ -2717,7 +3238,7 @@ def cron_daily_update(
             db,
             include_seed_if_empty=True,
             time_budget_seconds=18.0,
-            sync_legacy_stocks=False,
+            sync_legacy_stocks=True,
         )
         if catchup_res.get("errors"):
             errors.extend(catchup_res["errors"])
