@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import statistics
@@ -638,23 +639,31 @@ def normalize_ohlc_values(
     close_v: float | None,
     vol_v: int | float | None,
 ) -> tuple[float, float, float, float, int, bool] | None:
-    """Validate and repair exchange odd-lot OHLC anomalies while rejecting zero/negative closes."""
-    if close_v is None or close_v <= 0:
+    """Validate and repair exchange odd-lot OHLC anomalies while rejecting zero/negative/non-finite closes."""
+    if close_v is None:
         return None
-    if vol_v is not None and vol_v < 0:
+    cl_raw = float(close_v)
+    if not math.isfinite(cl_raw) or cl_raw <= 0:
         return None
-    cl = round(float(close_v), 2)
+    if vol_v is not None and (not math.isfinite(float(vol_v)) or float(vol_v) < 0):
+        return None
+    cl = round(cl_raw, 2)
     normalized = False
-    if open_v is None or open_v <= 0:
+    op_raw = float(open_v) if open_v is not None else None
+    if op_raw is None or not math.isfinite(op_raw) or op_raw <= 0:
         op = cl
         normalized = True
     else:
-        op = round(float(open_v), 2)
-    raw_hi = round(float(high_v), 2) if (high_v is not None and high_v > 0) else max(op, cl)
-    raw_lo = round(float(low_v), 2) if (low_v is not None and low_v > 0) else min(op, cl)
+        op = round(op_raw, 2)
+    hi_in = float(high_v) if high_v is not None else None
+    lo_in = float(low_v) if low_v is not None else None
+    hi_valid = hi_in is not None and math.isfinite(hi_in) and hi_in > 0
+    lo_valid = lo_in is not None and math.isfinite(lo_in) and lo_in > 0
+    raw_hi = round(hi_in, 2) if hi_valid else max(op, cl)
+    raw_lo = round(lo_in, 2) if lo_valid else min(op, cl)
     hi = round(max(raw_hi, op, cl), 2)
     lo = round(min(raw_lo, op, cl), 2)
-    if high_v is None or high_v <= 0 or hi != raw_hi or low_v is None or low_v <= 0 or lo != raw_lo:
+    if not hi_valid or hi != raw_hi or not lo_valid or lo != raw_lo:
         normalized = True
     vol = max(0, int(vol_v or 0))
     return op, hi, lo, cl, vol, normalized
@@ -785,15 +794,19 @@ def reconcile_symbol_history_gap(
     client: httpx.Client | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Check PSX Lens / psxdata when a stock lags expected closed sessions or has recent holes."""
-    now_pkt = datetime.now(_PKT)
-    target_fallback, _, _ = compute_max_closed_session_date(None, now_pkt=now_pkt)
+    try:
+        stock_symbol = stock.symbol
+        now_pkt = datetime.now(_PKT)
+        target_fallback, _, _ = compute_max_closed_session_date(None, now_pkt=now_pkt)
+    except Exception:
+        return [], latest_kse_date
     target_date = max(target_fallback, latest_kse_date or "")
     latest_sym_date = max(existing_dates, default="")
     recent_missing = [d for d in (recent_kse_dates or []) if d not in existing_dates]
     if latest_sym_date >= target_date and not recent_missing:
         return [], target_date
 
-    cooldown_key = (stock.symbol, latest_sym_date, target_date)
+    cooldown_key = (stock_symbol, latest_sym_date, target_date)
     now_mono = time.monotonic()
     last_checked = _GAP_CHECK_LAST_MONO.get(cooldown_key)
     if client is None and last_checked is not None and (now_mono - last_checked) < _GAP_CHECK_COOLDOWN_SECONDS:
@@ -814,14 +827,14 @@ def reconcile_symbol_history_gap(
         if latest_sym_date >= max_closed_date and not unclosed_missing:
             return [], max_closed_date
 
-        bars = fetch_psxlens_daily(client, stock.symbol, limit=45)
+        bars = fetch_psxlens_daily(client, stock_symbol, limit=45)
         max_fetched = max((b[0] for b in bars if b[0] <= max_closed_date), default="")
         if not bars or max_fetched < max_closed_date:
             start_fb = max(
                 latest_sym_date,
                 (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=45)).strftime("%Y-%m-%d"),
             ) if latest_sym_date else (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=45)).strftime("%Y-%m-%d")
-            alt = fetch_psxdata_daily(client, stock.symbol, start_fb, max_closed_date)
+            alt = fetch_psxdata_daily(client, stock_symbol, start_fb, max_closed_date)
             merged_raw: dict[str, tuple[str, float, float, float, float, int]] = {b[0]: b for b in alt}
             for b in bars:
                 merged_raw[b[0]] = b
@@ -852,7 +865,7 @@ def reconcile_symbol_history_gap(
 
         if reconciled_tuples:
             try:
-                sync_legacy_historical_prices(db, {stock.symbol: reconciled_tuples}, tracked_sector_stock_map())
+                sync_legacy_historical_prices(db, {stock_symbol: reconciled_tuples}, tracked_sector_stock_map())
             except Exception:
                 db.rollback()
         return reconciled_dicts, max_closed_date

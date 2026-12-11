@@ -230,4 +230,11 @@ def ensure_schema_columns(db: Session) -> None:
         if dialect == "postgresql" and not col_is_text("screener_settings", "settings_json"):
             db.execute(text("ALTER TABLE screener_settings ALTER COLUMN settings_json TYPE TEXT"))
 
+    hp_cols = cols_of("historical_prices")
+    if hp_cols:
+        if "flag" not in hp_cols:
+            add_col("historical_prices", "flag INTEGER NOT NULL DEFAULT 0")
+        if "source" not in hp_cols:
+            add_col("historical_prices", "source VARCHAR(32) NULL" if dialect == "postgresql" else "source TEXT NULL")
+
     db.commit()

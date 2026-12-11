@@ -453,6 +453,48 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
             self.assertIsNotNone(luck_dec10)
             self.assertEqual(luck_dec10.close, 422.5)
 
+    def test_legacy_historical_prices_without_flag_source_migrates_and_serves_history(self):
+        from sqlalchemy import inspect as sa_inspect, text
+        from app.services.user_settings import ensure_schema_columns
+
+        with SessionLocal() as db:
+            # Verify ensure_schema_columns safely adds missing flag/source columns on pre-abecf83 tables
+            stock = self._ensure_stock(db, "MCB", "Commercial Banks")
+            db.execute(text("CREATE TABLE IF NOT EXISTS _legacy_hp_bak AS SELECT id, stock_id, timestamp, open, high, low, close, volume FROM historical_prices"))
+            db.execute(text("DROP TABLE historical_prices"))
+            db.execute(
+                text(
+                    "CREATE TABLE historical_prices ("
+                    "id INTEGER PRIMARY KEY, stock_id INTEGER NOT NULL, timestamp DATETIME NOT NULL, "
+                    "open FLOAT NOT NULL, high FLOAT NOT NULL, low FLOAT NOT NULL, close FLOAT NOT NULL, volume INTEGER NOT NULL)"
+                )
+            )
+            db.execute(
+                text(
+                    "INSERT INTO historical_prices (stock_id, timestamp, open, high, low, close, volume) "
+                    "VALUES (:sid, '2026-12-09 00:00:00', 380.0, 386.0, 379.0, 383.14, 75000)"
+                ),
+                {"sid": stock.id},
+            )
+            db.commit()
+
+            # Even BEFORE schema migration, raw fallback query in load_history succeeds
+            with patch.object(routes, "_uses_psx_lens", return_value=False), \
+                 patch.object(routes.provider, "_quote", return_value=None, create=True), \
+                 patch.object(routes, "_cached_response", side_effect=lambda k, c, loader: loader()):
+                # Clear MCB SectorDailyClose so only legacy historical_prices row exists
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol == "MCB").delete()
+                db.commit()
+                self._clear_cache()
+                pre_mig_res = self.client.get("/api/stocks/MCB/history?range=1D")
+                self.assertEqual(pre_mig_res.status_code, 200)
+                self.assertEqual(pre_mig_res.json()["items"][-1]["close"], 383.14)
+
+            ensure_schema_columns(db)
+            cols = {c["name"] for c in sa_inspect(db.get_bind()).get_columns("historical_prices")}
+            self.assertIn("flag", cols)
+            self.assertIn("source", cols)
+
 
 if __name__ == "__main__":
     unittest.main()

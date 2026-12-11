@@ -156,7 +156,9 @@ def _stock_dict(stock: Stock) -> dict:
     }
 
 
-def _utc_iso(value: datetime) -> str:
+def _utc_iso(value: datetime | None) -> str:
+    if value is None:
+        value = utc_now()
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
@@ -1094,11 +1096,43 @@ def stock_history(
         stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
         if stock is None:
             raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
-        rows = db.scalars(
-            select(HistoricalPrice)
-            .where(HistoricalPrice.stock_id == stock.id)
-            .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
-        ).all()
+        stock_id = stock.id
+        stock_symbol = stock.symbol
+        stock_updated_at = stock.updated_at or utc_now()
+
+        try:
+            rows = db.execute(
+                select(
+                    HistoricalPrice.id,
+                    HistoricalPrice.timestamp,
+                    HistoricalPrice.open,
+                    HistoricalPrice.high,
+                    HistoricalPrice.low,
+                    HistoricalPrice.close,
+                    HistoricalPrice.volume,
+                    HistoricalPrice.flag,
+                    HistoricalPrice.source,
+                )
+                .where(HistoricalPrice.stock_id == stock_id)
+                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+            ).all()
+        except Exception:
+            # Legacy PostgreSQL/SQLite schemas prior to flag/source ALTER TABLE migration
+            db.rollback()
+            raw_rows = db.execute(
+                select(
+                    HistoricalPrice.id,
+                    HistoricalPrice.timestamp,
+                    HistoricalPrice.open,
+                    HistoricalPrice.high,
+                    HistoricalPrice.low,
+                    HistoricalPrice.close,
+                    HistoricalPrice.volume,
+                )
+                .where(HistoricalPrice.stock_id == stock_id)
+                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+            ).all()
+            rows = [(*r, 0, None) for r in raw_rows]
 
         daily_by_date: dict[str, dict] = {}
         duplicates_removed = 0
@@ -1106,11 +1140,11 @@ def stock_history(
         ohlc_normalized = 0
         omitted_bars = 0
 
-        for point in rows:
+        for pt_id, pt_ts, pt_open, pt_high, pt_low, pt_close, pt_volume, pt_flag, pt_source in rows:
             dt_str = (
-                point.timestamp.strftime("%Y-%m-%d")
-                if hasattr(point.timestamp, "strftime")
-                else str(point.timestamp)[:10]
+                pt_ts.strftime("%Y-%m-%d")
+                if hasattr(pt_ts, "strftime")
+                else str(pt_ts)[:10]
             )
             try:
                 if is_weekend_date(dt_str):
@@ -1119,16 +1153,16 @@ def stock_history(
             except ValueError:
                 omitted_bars += 1
                 continue
-            norm = normalize_ohlc_values(point.open, point.high, point.low, point.close, point.volume)
+            norm = normalize_ohlc_values(pt_open, pt_high, pt_low, pt_close, pt_volume)
             if norm is None:
                 omitted_bars += 1
                 continue
             op, hi, lo, cl, vol, was_norm = norm
             rank = (
-                source_rank(point.source),
-                1 if (point.flag or 0) == 0 else 0,
-                1 if (point.open is not None and point.open > 0) else 0,
-                int(point.id or 0),
+                source_rank(pt_source),
+                1 if (pt_flag or 0) == 0 else 0,
+                1 if (pt_open is not None and pt_open > 0) else 0,
+                int(pt_id or 0),
             )
             existing = daily_by_date.get(dt_str)
             if existing is not None:
@@ -1152,7 +1186,7 @@ def stock_history(
             (dt for dt, bar in daily_by_date.items() if bar["_priority"] >= 4),
             default="",
         )
-        sdc_query = select(SectorDailyClose).where(SectorDailyClose.symbol == stock.symbol)
+        sdc_query = select(SectorDailyClose).where(SectorDailyClose.symbol == stock_symbol)
         if latest_verified_hp:
             sdc_query = sdc_query.where(SectorDailyClose.trade_date > latest_verified_hp)
         sdc_rows = db.scalars(sdc_query.order_by(SectorDailyClose.trade_date.asc())).all()
@@ -1253,7 +1287,7 @@ def stock_history(
 
         # Append or update live quote for current trading session if valid
         try:
-            q = provider._quote(stock.symbol) if hasattr(provider, "_quote") else None
+            q = provider._quote(stock_symbol) if hasattr(provider, "_quote") else None
         except Exception:
             q = None
         if isinstance(q, tuple):
@@ -1334,14 +1368,14 @@ def stock_history(
             for p in items_raw
         ]
         payload = {
-            "symbol": stock.symbol,
+            "symbol": stock_symbol,
             "range": requested,
             "items": items,
             "omitted_bars": omitted_bars,
             "data_source": provider.source,
             "last_session": last_daily_session,
             "last_session_volume": last_daily_volume,
-            "last_updated": live_quote_ts or _utc_iso(stock.updated_at),
+            "last_updated": live_quote_ts or _utc_iso(stock_updated_at),
             "data_quality": {
                 "duplicates_removed": duplicates_removed,
                 "weekend_filtered": weekend_filtered,
