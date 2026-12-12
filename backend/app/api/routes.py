@@ -1302,7 +1302,7 @@ def stock_history(
             q_high = q.get("high")
             q_low = q.get("low")
             q_vol = q.get("volume")
-            if q_date and q_price is not None and q_price > 0:
+            if q_date and q_price is not None and q_price > 0 and requested == "1D":
                 last_ts = str(daily_items[-1]["timestamp"])[:10] if daily_items else ""
                 safe_open = float(q_open) if q_open is not None and q_open > 0 else float(q_price)
                 safe_high = max(float(q_high) if q_high is not None and q_high > 0 else float(q_price), safe_open, float(q_price))
