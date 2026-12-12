@@ -79,6 +79,7 @@ from ..services.market_state import (
     utc_now_iso,
 )
 from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
+from ..services.pypsx_provider import PyPSXProviderAdapter
 from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe_metrics_map, hydrate_tf_cache_from_snapshot
 from ..services.eod_history import (
     get_db_history_last_date,
@@ -768,6 +769,18 @@ def stock_history(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, 5Y, or ALL.",
         )
+    # Candlestick Chart: route historical OHLCV data through pyPSX exclusively.
+    # All other endpoints continue using the shared provider (psxlens by default).
+    try:
+        pypsx_provider = PyPSXProviderAdapter()
+        return pypsx_provider.history(normalized_symbol, requested, days=days)
+    except ProviderNotFound as error:
+        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
+    except DataUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ProviderUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
     is_kse100 = normalized_symbol in {"KSE100", "KSE-100"}
     if _uses_psx_lens() and is_kse100 and requested in {"5M", "15M", "1H", "4H"}:
         try:
