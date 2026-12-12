@@ -1409,6 +1409,17 @@ def stock_history(
 @router.get("/stocks/{symbol}/indicators")
 def stock_indicators(symbol: str, db: Session = Depends(get_db)):
     normalized_symbol = symbol.upper()
+    # Candlestick Chart: route indicators through pyPSX exclusively.
+    try:
+        pypsx_provider = PyPSXProviderAdapter()
+        return pypsx_provider.indicators(normalized_symbol)
+    except ProviderNotFound as error:
+        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
+    except DataUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ProviderUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
     if _uses_psx_lens():
         try:
             return provider.indicators(normalized_symbol)

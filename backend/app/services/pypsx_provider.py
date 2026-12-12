@@ -460,10 +460,17 @@ class PyPSXProviderAdapter:
 
     def indicators(self, symbol: str) -> dict:
         normalized = symbol.upper()
-        detail = self.stock_detail(normalized)
+        # Compute indicators from daily historical data since /v1/stocks/{symbol} is not available on pyPSX.
+        history = self._history_daily(normalized, "1D", days=260)
+        closes = [
+            point["close"]
+            for point in history.get("items", [])
+            if point.get("close") is not None
+        ]
+        indicators = calculate_indicators(closes)
         return {
             "symbol": normalized,
-            "indicators": detail.get("indicators", {}),
+            "indicators": indicators,
             "data_source": self.source,
         }
 
