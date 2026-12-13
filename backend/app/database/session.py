@@ -332,11 +332,19 @@ except Exception as exc:  # pragma: no cover - defensive import guard
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
+_session_seeded = False
+
+
 def get_db():
+    global _session_seeded
     if not is_db_initialized() and _ENGINE_INIT_ERROR is None:
         from ..main import ensure_database_initialized
 
         ensure_database_initialized()
+    # Seed Kaggle data into ephemeral production database on first request
+    if not _session_seeded and is_ephemeral_storage():
+        seed_kaggle_data_if_needed()
+        _session_seeded = True
     db = SessionLocal()
     try:
         yield db
