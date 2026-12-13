@@ -128,7 +128,7 @@ RANGE_DAYS = {
     "15M": 6,
     "1H": 15,
     "4H": 45,
-    "1D": 2,
+    "1D": 252,
     "1W": 5,
     "1M": 21,
     "3M": 63,
@@ -1407,12 +1407,15 @@ def stock_history(
 
 
 @router.get("/stocks/{symbol}/indicators")
-def stock_indicators(symbol: str, db: Session = Depends(get_db)):
+def stock_indicators(symbol: str, range: str = "1D", db: Session = Depends(get_db)):
     normalized_symbol = symbol.upper()
     # Candlestick Chart: route indicators through pyPSX exclusively.
+    # Use the same days lookback as the history endpoint so indicator
+    # arrays align 1:1 with the returned candles.
+    days = RANGE_DAYS.get(range.upper(), 252)
     try:
         pypsx_provider = PyPSXProviderAdapter()
-        return pypsx_provider.indicators(normalized_symbol)
+        return pypsx_provider.indicators(normalized_symbol, days=days)
     except ProviderNotFound as error:
         raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
     except DataUnavailable as error:

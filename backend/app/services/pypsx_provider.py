@@ -458,10 +458,10 @@ class PyPSXProviderAdapter:
             "cache_status": result.cache_status,
         }
 
-    def indicators(self, symbol: str) -> dict:
+    def indicators(self, symbol: str, days: int | None = None) -> dict:
         normalized = symbol.upper()
         # Compute indicators from daily historical data since /v1/stocks/{symbol} is not available on pyPSX.
-        history = self._history_daily(normalized, "1D", days=260)
+        history = self._history_daily(normalized, "1D", days=days if days is not None else 260)
         closes = [
             point["close"]
             for point in history.get("items", [])
