@@ -360,8 +360,8 @@ export const api = {
       freshness_status?: string;
       data_note?: string | null;
     }>(`/stocks/${encodeURIComponent(symbol)}/dividends`),
-  indicators: (symbol: string, range: string = "1D") =>
-    request<Record<string, unknown>>(`/stocks/${encodeURIComponent(symbol)}/indicators?range=${range.toUpperCase()}`),
+  indicators: (symbol: string) =>
+    request<Record<string, unknown>>(`/stocks/${encodeURIComponent(symbol)}/indicators`),
   sectors: (period = "1D") => request<{
     items: Sector[];
     data_source: string;
@@ -528,11 +528,9 @@ export const api = {
       `/stocks/${encodeURIComponent(symbol.toUpperCase())}/history?range=${range.toUpperCase()}`,
     );
   },
-  getCachedIndicators: (symbol: string, range: string = "1D"): Record<string, unknown> | null => {
+  getCachedIndicators: (symbol: string): Record<string, unknown> | null => {
     if (!symbol) return null;
-    return readSwrCache<Record<string, unknown>>(
-      `/stocks/${encodeURIComponent(symbol.toUpperCase())}/indicators?range=${range.toUpperCase()}`,
-    );
+    return readSwrCache<Record<string, unknown>>(`/stocks/${encodeURIComponent(symbol.toUpperCase())}/indicators`);
   },
   getCachedStockCatalog: (): Stock[] | null => {
     const res = readSwrCache<{ items: Stock[] }>("/stocks?limit=1000");

@@ -128,7 +128,7 @@ RANGE_DAYS = {
     "15M": 6,
     "1H": 15,
     "4H": 45,
-    "1D": 252,
+    "1D": 2,
     "1W": 5,
     "1M": 21,
     "3M": 63,
@@ -769,18 +769,6 @@ def stock_history(
             status_code=422,
             detail="Range must be 5m, 15m, 1H, 4H, 1D, 1W, 1M, 3M, 6M, 1Y, 5Y, or ALL.",
         )
-    # Candlestick Chart: route historical OHLCV data through pyPSX exclusively.
-    # All other endpoints continue using the shared provider (psxlens by default).
-    try:
-        pypsx_provider = PyPSXProviderAdapter()
-        return pypsx_provider.history(normalized_symbol, requested, days=days)
-    except ProviderNotFound as error:
-        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
-    except DataUnavailable as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except ProviderUnavailable as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-
     is_kse100 = normalized_symbol in {"KSE100", "KSE-100"}
     if _uses_psx_lens() and is_kse100 and requested in {"5M", "15M", "1H", "4H"}:
         try:
@@ -1407,29 +1395,8 @@ def stock_history(
 
 
 @router.get("/stocks/{symbol}/indicators")
-def stock_indicators(symbol: str, range: str = "1D", db: Session = Depends(get_db)):
+def stock_indicators(symbol: str, db: Session = Depends(get_db)):
     normalized_symbol = symbol.upper()
-    # Candlestick Chart: route indicators through pyPSX exclusively.
-    # Use the same days lookback as the history endpoint so indicator
-    # arrays align 1:1 with the returned candles.
-    days = RANGE_DAYS.get(range.upper(), 252)
-    try:
-        pypsx_provider = PyPSXProviderAdapter()
-        return pypsx_provider.indicators(normalized_symbol, days=days)
-    except ProviderNotFound as error:
-        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
-    except DataUnavailable as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except ProviderUnavailable as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-
-    if _uses_psx_lens():
-        try:
-            return provider.indicators(normalized_symbol)
-        except ProviderNotFound as error:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
-        except DataUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
 
     def load_indicators():
         stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))

@@ -60,7 +60,7 @@ export function PriceChart({ symbol, compact = false }: { symbol: string; compac
   useEffect(() => {
     let active = true;
     const cachedHistory = api.getCachedHistory(symbol, range);
-    const cachedInd = api.getCachedIndicators(symbol, range);
+    const cachedInd = api.getCachedIndicators(symbol);
     const mapChartPoints = (
       history: { items: PricePoint[]; last_updated?: string | null; data_source: string; freshness_status?: string },
       indicators: Record<string, unknown>,
@@ -99,7 +99,7 @@ export function PriceChart({ symbol, compact = false }: { symbol: string; compac
       setLoading(true);
     }
     setError("");
-      Promise.all([api.history(symbol, range), cachedInd ? Promise.resolve(cachedInd) : api.indicators(symbol, range)])
+      Promise.all([api.history(symbol, range), cachedInd ? Promise.resolve(cachedInd) : api.indicators(symbol)])
       .then(([history, indicators]) => {
         if (!active) return;
         const mapped = mapChartPoints(history, indicators);
