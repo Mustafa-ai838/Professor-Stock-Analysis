@@ -21,7 +21,14 @@ from .models.chart_drawing import ChartDrawingDocument
 from .api import initialize_database, router
 from .api.chart_drawings import router as chart_drawings_router
 from .database import Base, SessionLocal, engine
-from .database.session import get_db_init_error, is_db_initialized, sanitize_db_error, set_db_init_state
+from .database.session import (
+    get_db_init_error,
+    is_db_initialized,
+    sanitize_db_error,
+    seed_kaggle_data_if_needed,
+    set_db_init_state,
+    storage_backend_label,
+)
 from .services.intraday_collector import run_collector_loop
 
 _init_logger = logging.getLogger(__name__)
@@ -47,6 +54,7 @@ def ensure_database_initialized(*, force: bool = False) -> str | None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_database_initialized(force=True)
+    seed_kaggle_data_if_needed()
     collector_task = asyncio.create_task(run_collector_loop())
     try:
         yield

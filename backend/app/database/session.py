@@ -1,7 +1,10 @@
+import gzip
 import importlib.util
 import os
 import re
+import shutil
 import ssl
+import tempfile
 import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -199,6 +202,98 @@ def is_ephemeral_storage() -> bool:
     return DATABASE_URL.startswith("sqlite:////tmp/") or (
         DATABASE_URL.startswith("sqlite") and hosted_environment
     )
+
+
+def seed_kaggle_data_if_needed() -> bool:
+    """Seed Kaggle historical data into ephemeral production database if empty.
+
+    Runs only on hosted environments (Vercel/Render/Railway) using ephemeral SQLite.
+    Decompresses backend/kaggle_seed.db.gz and copies Kaggle-sourced historical_prices,
+    stocks, and sectors into the live database.
+    """
+    import sqlite3
+
+    if not is_ephemeral_storage():
+        return False
+    if not DATABASE_URL.startswith("sqlite"):
+        return False
+
+    _seed_lock = threading.Lock()
+    with _seed_lock:
+        # Quick check: does Kaggle data already exist?
+        try:
+            db_path = _sqlite_path_from_url(DATABASE_URL)
+            if db_path and os.path.exists(db_path):
+                conn = sqlite3.connect(db_path)
+                try:
+                    row = conn.execute(
+                        "SELECT COUNT(*) FROM historical_prices WHERE source = 'kaggle' LIMIT 1"
+                    ).fetchone()
+                    if row and row[0] > 0:
+                        return False  # Already seeded
+                finally:
+                    conn.close()
+        except Exception:
+            pass  # Table may not exist yet; proceed to seed
+
+    # Locate the compressed seed file
+    seed_path = Path(_BACKEND_DIR) / "kaggle_seed.db.gz"
+    if not seed_path.exists():
+        return False
+
+    # Decompress to system temp directory
+    tmp_seed = Path(tempfile.gettempdir()) / "kaggle_seed.db"
+    try:
+        with gzip.open(seed_path, "rb") as f_in:
+            with open(tmp_seed, "wb") as f_out:
+                shutil.copyfileobj(f_in, f_out)
+    except Exception:
+        return False
+
+    # Attach seed DB and copy Kaggle data
+    db_path = _sqlite_path_from_url(DATABASE_URL)
+    if not db_path:
+        return False
+
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute(f"ATTACH DATABASE '{tmp_seed}' AS seed_db")
+            conn.execute(
+                "INSERT OR IGNORE INTO sectors SELECT * FROM seed_db.sectors"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO stocks SELECT * FROM seed_db.stocks"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO historical_prices "
+                "SELECT * FROM seed_db.historical_prices WHERE source = 'kaggle'"
+            )
+            conn.commit()
+            conn.execute("DETACH DATABASE seed_db")
+        finally:
+            conn.close()
+    except Exception:
+        return False
+    finally:
+        try:
+            tmp_seed.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    return True
+
+def _sqlite_path_from_url(url: str) -> str | None:
+    """Extract the SQLite file path from a DATABASE_URL string."""
+    if not url.startswith("sqlite"):
+        return None
+    # sqlite:///./relative.db → ./relative.db
+    # sqlite:////tmp/absolute.db → /tmp/absolute.db
+    if url.startswith("sqlite:////"):
+        return url[len("sqlite:////"):]
+    if url.startswith("sqlite:///"):
+        return url[len("sqlite:///"):]
+    return None
 
 
 def storage_backend_label() -> str:
