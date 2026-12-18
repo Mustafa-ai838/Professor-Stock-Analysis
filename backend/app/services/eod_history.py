@@ -861,6 +861,7 @@ def reconcile_symbol_history_gap(
                 "close": n_cl,
                 "volume": n_vo,
                 "_priority": SOURCE_PRIORITY["PSX_LENS"],
+                "_source": "PSX_LENS",
             })
 
         if reconciled_tuples:

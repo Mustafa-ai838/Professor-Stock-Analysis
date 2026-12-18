@@ -78,8 +78,8 @@ from ..services.market_state import (
     save_market_snapshot,
     utc_now_iso,
 )
+from ..services.corporate_actions import adjust_bars_for_corporate_actions, filter_isolated_typo_outliers
 from ..services.provider_errors import DataUnavailable, ProviderNotFound, ProviderUnavailable
-from ..services.pypsx_provider import PyPSXProviderAdapter
 from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe_metrics_map, hydrate_tf_cache_from_snapshot
 from ..services.eod_history import (
     get_db_history_last_date,
@@ -123,6 +123,124 @@ def _commit_with_log(db: Session, action: str, user_id: int) -> None:
 DEMO_USER_ID = 1
 DEMO_USER_EMAIL = "guest@demo.invalid"
 provider = get_market_data_provider()
+_KAGGLE_SYMBOLS_CACHE: set[str] | None = None
+
+
+def _load_deduped_historical_daily_bars(
+    db: Session, stock_id: int
+) -> tuple[dict[str, dict[str, Any]], int, int, int]:
+    """Load, normalize, and deduplicate daily HistoricalPrice rows by source priority."""
+    try:
+        rows = db.execute(
+            select(
+                HistoricalPrice.id,
+                HistoricalPrice.timestamp,
+                HistoricalPrice.open,
+                HistoricalPrice.high,
+                HistoricalPrice.low,
+                HistoricalPrice.close,
+                HistoricalPrice.volume,
+                HistoricalPrice.flag,
+                HistoricalPrice.source,
+            )
+            .where(HistoricalPrice.stock_id == stock_id)
+            .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+        ).all()
+    except Exception:
+        # Legacy PostgreSQL/SQLite schemas prior to flag/source ALTER TABLE migration
+        db.rollback()
+        raw_rows = db.execute(
+            select(
+                HistoricalPrice.id,
+                HistoricalPrice.timestamp,
+                HistoricalPrice.open,
+                HistoricalPrice.high,
+                HistoricalPrice.low,
+                HistoricalPrice.close,
+                HistoricalPrice.volume,
+            )
+            .where(HistoricalPrice.stock_id == stock_id)
+            .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+        ).all()
+        rows = [(*r, 0, None) for r in raw_rows]
+
+    daily_by_date: dict[str, dict[str, Any]] = {}
+    duplicates_removed = 0
+    weekend_filtered = 0
+    omitted_bars = 0
+
+    for pt_id, pt_ts, pt_open, pt_high, pt_low, pt_close, pt_volume, pt_flag, pt_source in rows:
+        dt_str = pt_ts.strftime("%Y-%m-%d") if hasattr(pt_ts, "strftime") else str(pt_ts)[:10]
+        try:
+            if is_weekend_date(dt_str):
+                weekend_filtered += 1
+                continue
+        except ValueError:
+            omitted_bars += 1
+            continue
+        norm = normalize_ohlc_values(pt_open, pt_high, pt_low, pt_close, pt_volume)
+        if norm is None:
+            omitted_bars += 1
+            continue
+        op, hi, lo, cl, vol, was_norm = norm
+        rank = (
+            source_rank(pt_source),
+            1 if (pt_flag or 0) == 0 else 0,
+            1 if (pt_open is not None and pt_open > 0) else 0,
+            int(pt_id or 0),
+        )
+        existing = daily_by_date.get(dt_str)
+        if existing is not None:
+            duplicates_removed += 1
+            if rank <= existing["_rank"]:
+                continue
+        daily_by_date[dt_str] = {
+            "timestamp": dt_str,
+            "open": op,
+            "high": hi,
+            "low": lo,
+            "close": cl,
+            "volume": vol,
+            "_priority": rank[0],
+            "_rank": rank,
+            "_normalized": was_norm,
+            "_source": pt_source or "unknown",
+        }
+    return daily_by_date, duplicates_removed, weekend_filtered, omitted_bars
+
+
+def _get_kaggle_symbols() -> set[str]:
+    global _KAGGLE_SYMBOLS_CACHE
+    if _KAGGLE_SYMBOLS_CACHE is not None:
+        return _KAGGLE_SYMBOLS_CACHE
+    import gzip
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    syms: set[str] = set()
+    seed_gz = Path(__file__).resolve().parents[2] / "kaggle_seed.db.gz"
+    if seed_gz.is_file():
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+                tmp_path = Path(tf.name)
+            with gzip.open(seed_gz, "rb") as fi, tmp_path.open("wb") as fo:
+                fo.write(fi.read())
+            conn = sqlite3.connect(str(tmp_path))
+            try:
+                syms = {str(r[0]).upper() for r in conn.execute("SELECT DISTINCT symbol FROM stocks").fetchall() if r[0]}
+            finally:
+                conn.close()
+        except Exception:
+            syms = set()
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+    _KAGGLE_SYMBOLS_CACHE = syms
+    return syms
+
+
 RANGE_DAYS = {
     "5M": 3,
     "15M": 6,
@@ -1101,86 +1219,8 @@ def stock_history(
         stock_symbol = stock.symbol
         stock_updated_at = stock.updated_at or utc_now()
 
-        try:
-            rows = db.execute(
-                select(
-                    HistoricalPrice.id,
-                    HistoricalPrice.timestamp,
-                    HistoricalPrice.open,
-                    HistoricalPrice.high,
-                    HistoricalPrice.low,
-                    HistoricalPrice.close,
-                    HistoricalPrice.volume,
-                    HistoricalPrice.flag,
-                    HistoricalPrice.source,
-                )
-                .where(HistoricalPrice.stock_id == stock_id)
-                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
-            ).all()
-        except Exception:
-            # Legacy PostgreSQL/SQLite schemas prior to flag/source ALTER TABLE migration
-            db.rollback()
-            raw_rows = db.execute(
-                select(
-                    HistoricalPrice.id,
-                    HistoricalPrice.timestamp,
-                    HistoricalPrice.open,
-                    HistoricalPrice.high,
-                    HistoricalPrice.low,
-                    HistoricalPrice.close,
-                    HistoricalPrice.volume,
-                )
-                .where(HistoricalPrice.stock_id == stock_id)
-                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
-            ).all()
-            rows = [(*r, 0, None) for r in raw_rows]
-
-        daily_by_date: dict[str, dict] = {}
-        duplicates_removed = 0
-        weekend_filtered = 0
+        daily_by_date, duplicates_removed, weekend_filtered, omitted_bars = _load_deduped_historical_daily_bars(db, stock_id)
         ohlc_normalized = 0
-        omitted_bars = 0
-
-        for pt_id, pt_ts, pt_open, pt_high, pt_low, pt_close, pt_volume, pt_flag, pt_source in rows:
-            dt_str = (
-                pt_ts.strftime("%Y-%m-%d")
-                if hasattr(pt_ts, "strftime")
-                else str(pt_ts)[:10]
-            )
-            try:
-                if is_weekend_date(dt_str):
-                    weekend_filtered += 1
-                    continue
-            except ValueError:
-                omitted_bars += 1
-                continue
-            norm = normalize_ohlc_values(pt_open, pt_high, pt_low, pt_close, pt_volume)
-            if norm is None:
-                omitted_bars += 1
-                continue
-            op, hi, lo, cl, vol, was_norm = norm
-            rank = (
-                source_rank(pt_source),
-                1 if (pt_flag or 0) == 0 else 0,
-                1 if (pt_open is not None and pt_open > 0) else 0,
-                int(pt_id or 0),
-            )
-            existing = daily_by_date.get(dt_str)
-            if existing is not None:
-                duplicates_removed += 1
-                if rank <= existing["_rank"]:
-                    continue
-            daily_by_date[dt_str] = {
-                "timestamp": dt_str,
-                "open": op,
-                "high": hi,
-                "low": lo,
-                "close": cl,
-                "volume": vol,
-                "_priority": rank[0],
-                "_rank": rank,
-                "_normalized": was_norm,
-            }
 
         reconciled_sessions: list[str] = []
         latest_verified_hp = max(
@@ -1217,6 +1257,7 @@ def stock_history(
                     "_priority": sdc_prio,
                     "_rank": (sdc_prio, 1, 1 if sdc.open and sdc.open > 0 else 0, 0),
                     "_normalized": was_norm,
+                    "_source": sdc.source or "unknown",
                 }
                 reconciled_sessions.append(dt_str)
             elif existing["_priority"] == 0 and sdc_prio > 0 and sdc.open is not None and sdc.open > 0:
@@ -1230,6 +1271,7 @@ def stock_history(
                     "_priority": sdc_prio,
                     "_rank": (sdc_prio, 1, 1, 0),
                     "_normalized": was_norm,
+                    "_source": sdc.source or "unknown",
                 }
                 reconciled_sessions.append(dt_str)
 
@@ -1246,6 +1288,16 @@ def stock_history(
         latest_kse_date = recent_kse_dates[0] if recent_kse_dates else None
 
         if _uses_psx_lens():
+            # Require Kaggle seed only on ephemeral storage for symbols actually present in Kaggle catalog.
+            if (
+                is_ephemeral_storage()
+                and normalized_symbol in _get_kaggle_symbols()
+                and not any(bar.get("_source") == "kaggle" for bar in daily_by_date.values())
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Kaggle historical data is temporarily unavailable for {normalized_symbol}. Please retry.",
+                )
             existing_dates = set(daily_by_date.keys())
             unverified_dates = {dt for dt, bar in daily_by_date.items() if bar["_priority"] == 0}
             new_bars, _ = reconcile_symbol_history_gap(
@@ -1269,6 +1321,7 @@ def stock_history(
                     "_priority": prio,
                     "_rank": (prio, 1, 1, 0),
                     "_normalized": False,
+                    "_source": nb.get("_source", "unknown"),
                 }
                 if dt_str not in reconciled_sessions:
                     reconciled_sessions.append(dt_str)
@@ -1285,6 +1338,8 @@ def stock_history(
             }
             for dt_key in sorted(daily_by_date.keys())
         ]
+        daily_items, typo_omitted = filter_isolated_typo_outliers(daily_items)
+        omitted_bars += typo_omitted
 
         # Append or update live quote for current trading session if valid
         try:
@@ -1303,34 +1358,43 @@ def stock_history(
             q_high = q.get("high")
             q_low = q.get("low")
             q_vol = q.get("volume")
-            if q_date and q_price is not None and q_price > 0 and requested == "1D":
+            if q_date and q_price is not None and q_price > 0 and requested in {"1D", "1W", "1M", "3M", "1Y"}:
                 last_ts = str(daily_items[-1]["timestamp"])[:10] if daily_items else ""
                 safe_open = float(q_open) if q_open is not None and q_open > 0 else float(q_price)
                 safe_high = max(float(q_high) if q_high is not None and q_high > 0 else float(q_price), safe_open, float(q_price))
                 safe_low = min(float(q_low) if q_low is not None and q_low > 0 else float(q_price), safe_open, float(q_price))
                 safe_vol = int(q_vol) if q_vol is not None and q_vol >= 0 else 0
-                if not daily_items or last_ts < q_date:
-                    daily_items.append({
-                        "timestamp": q_date,
-                        "open": round(safe_open, 2),
-                        "high": round(safe_high, 2),
-                        "low": round(safe_low, 2),
-                        "close": round(float(q_price), 2),
-                        "volume": safe_vol,
-                    })
-                elif last_ts == q_date:
-                    current = daily_items[-1]
-                    if q_open is not None and q_open > 0 and (current.get("open") or 0) <= 0:
-                        current["open"] = round(float(q_open), 2)
-                    current["high"] = round(max(float(current["high"]), safe_high, float(current["open"])), 2)
-                    current["low"] = round(min(float(current["low"]), safe_low, float(current["open"])), 2)
-                    current["close"] = round(float(q_price), 2)
-                    current["volume"] = max(int(current.get("volume") or 0), safe_vol)
-                live_quote_ts = q.get("updated_at") or q.get("timestamp")
-                live_quote_freshness = q.get("freshness_status") or ("LIVE" if q.get("status") == "live" else None)
+                is_ghost_halted = False
+                if daily_items and last_ts < q_date and q_open is None and safe_vol == 0 and round(safe_high, 2) == round(safe_low, 2) == round(float(q_price), 2):
+                    try:
+                        if (datetime.strptime(q_date, "%Y-%m-%d") - datetime.strptime(last_ts, "%Y-%m-%d")).days > 14:
+                            is_ghost_halted = True
+                    except ValueError:
+                        pass
+                if not is_ghost_halted:
+                    if not daily_items or last_ts < q_date:
+                        daily_items.append({
+                            "timestamp": q_date,
+                            "open": round(safe_open, 2),
+                            "high": round(safe_high, 2),
+                            "low": round(safe_low, 2),
+                            "close": round(float(q_price), 2),
+                            "volume": safe_vol,
+                        })
+                    elif last_ts == q_date:
+                        current = daily_items[-1]
+                        if q_open is not None and q_open > 0 and (current.get("open") or 0) <= 0:
+                            current["open"] = round(float(q_open), 2)
+                        current["high"] = round(max(float(current["high"]), safe_high, float(current["open"])), 2)
+                        current["low"] = round(min(float(current["low"]), safe_low, float(current["open"])), 2)
+                        current["close"] = round(float(q_price), 2)
+                        current["volume"] = max(int(current.get("volume") or 0), safe_vol)
+                    live_quote_ts = q.get("updated_at") or q.get("timestamp")
+                    live_quote_freshness = q.get("freshness_status") or ("LIVE" if q.get("status") == "live" else None)
 
         last_daily_session = str(daily_items[-1]["timestamp"])[:10] if daily_items else None
         last_daily_volume = int(daily_items[-1]["volume"] or 0) if daily_items else None
+        daily_items, applied_actions = adjust_bars_for_corporate_actions(stock_symbol, daily_items)
         present_dates = {str(b["timestamp"])[:10] for b in daily_items}
         missing_recent = (
             sorted(d for d in recent_kse_dates if d not in present_dates and d != q_date)
@@ -1368,12 +1432,27 @@ def stock_history(
             }
             for p in items_raw
         ]
+        # Determine primary data source from actual bar sources
+        from collections import Counter
+
+        source_counts: Counter[str] = Counter()
+        for bar in daily_by_date.values():
+            source_counts[bar.get("_source", "unknown")] += 1
+
+        if source_counts:
+            primary_source = max(
+                source_counts.keys(),
+                key=lambda s: (source_counts[s], source_rank(s)),
+            )
+        else:
+            primary_source = provider.source
+
         payload = {
             "symbol": stock_symbol,
             "range": requested,
             "items": items,
             "omitted_bars": omitted_bars,
-            "data_source": provider.source,
+            "data_source": primary_source,
             "last_session": last_daily_session,
             "last_session_volume": last_daily_volume,
             "last_updated": live_quote_ts or _utc_iso(stock_updated_at),
@@ -1383,7 +1462,8 @@ def stock_history(
                 "ohlc_normalized": ohlc_normalized,
                 "reconciled_sessions": sorted(reconciled_sessions),
                 "missing_recent_sessions": missing_recent,
-                "adjustment_policy": "unadjusted_exchange",
+                "adjustment_policy": "corporate_action_adjusted",
+                **({"corporate_actions_applied": applied_actions} if applied_actions else {}),
             },
         }
         if live_quote_freshness:
@@ -1402,10 +1482,11 @@ def stock_indicators(symbol: str, db: Session = Depends(get_db)):
         stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
         if stock is None:
             raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
-        closes = db.scalars(
-            select(HistoricalPrice.close).where(HistoricalPrice.stock_id == stock.id)
-            .order_by(HistoricalPrice.timestamp)
-        ).all()
+        by_date, _, _, _ = _load_deduped_historical_daily_bars(db, stock.id)
+        ordered = [by_date[d] for d in sorted(by_date)]
+        ordered, _ = filter_isolated_typo_outliers(ordered)
+        ordered, _ = adjust_bars_for_corporate_actions(stock.symbol, ordered)
+        closes = [b["close"] for b in ordered]
         return {
             "symbol": stock.symbol,
             **calculate_indicators(closes),

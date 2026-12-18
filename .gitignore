@@ -31,3 +31,5 @@ Thumbs.db
 *.jpeg
 *.jpg
 sector-returns/
+.vercel
+.env*

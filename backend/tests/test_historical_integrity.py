@@ -153,7 +153,7 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
         self.assertEqual(dq["weekend_filtered"], 1)
         self.assertGreaterEqual(dq["ohlc_normalized"], 1)
         self.assertEqual(dq["reconciled_sessions"], ["2026-12-07", "2026-12-08", "2026-12-09"])
-        self.assertEqual(dq["adjustment_policy"], "unadjusted_exchange")
+        self.assertEqual(dq["adjustment_policy"], "corporate_action_adjusted")
 
     def test_daag_indicator_parity_with_tradingview_when_dec_sessions_present(self):
         # Reference sequence of 20 closes ending Dec 9 + Dec 10 close 162.87 -> exact BB & RSI verification
@@ -494,6 +494,111 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
             cols = {c["name"] for c in sa_inspect(db.get_bind()).get_columns("historical_prices")}
             self.assertIn("flag", cols)
             self.assertIn("source", cols)
+
+    def test_non_kaggle_stock_ogdc_serves_200_even_on_ephemeral_storage(self):
+        with SessionLocal() as db:
+            ogdc = self._ensure_stock(db, "OGDC", "Oil & Gas Exploration Companies")
+            db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == ogdc.id).delete()
+            db.query(SectorDailyClose).filter(SectorDailyClose.symbol == "OGDC").delete()
+            db.add_all([
+                HistoricalPrice(stock_id=ogdc.id, timestamp=datetime(2016, 12, 5), open=146.1, high=154.44, low=146.01, close=154.34, volume=6616300, source="backfill"),
+                HistoricalPrice(stock_id=ogdc.id, timestamp=datetime(2016, 12, 6), open=153.9, high=157.39, low=152.6, close=156.29, volume=9158600, source="psxdata"),
+                HistoricalPrice(stock_id=ogdc.id, timestamp=datetime(2026, 12, 17), open=283.01, high=283.49, low=279.1, close=280.46, volume=1941573, source="PSX_LENS"),
+            ])
+            db.commit()
+
+        self._clear_cache()
+        with patch.object(routes, "_uses_psx_lens", return_value=True), \
+             patch.object(routes, "is_ephemeral_storage", return_value=True), \
+             patch.object(routes, "_get_kaggle_symbols", return_value={"FFC", "MCB", "UBL", "MEBL"}), \
+             patch("app.api.routes.reconcile_symbol_history_gap", return_value=([], None)), \
+             patch.object(routes.provider, "_quote", return_value=None, create=True), \
+             patch.object(routes, "_cached_response", side_effect=lambda k, c, loader: loader()):
+            for tf in ("1D", "1W", "1M"):
+                res = self.client.get(f"/api/stocks/OGDC/history?range={tf}")
+                self.assertEqual(res.status_code, 200)
+                body = res.json()
+                self.assertGreaterEqual(len(body["items"]), 2)
+                self.assertEqual(body["items"][-1]["close"], 280.46)
+
+    def test_corporate_action_adjustment_smooths_splits_bonuses_and_preserves_ffc(self):
+        from app.services.corporate_actions import adjust_bars_for_corporate_actions
+
+        # 1. UBL 2:1 split aligned to PSX ex-split day 2025-06-23 (even though Yahoo hint is 2025-06-24)
+        ubl_bars = [
+            {"timestamp": "2025-06-19", "open": 520.0, "high": 524.0, "low": 514.0, "close": 521.4, "volume": 400000},
+            {"timestamp": "2025-06-20", "open": 522.0, "high": 526.0, "low": 520.0, "close": 524.19, "volume": 700000},
+            {"timestamp": "2025-06-23", "open": 262.0, "high": 265.0, "low": 258.0, "close": 261.81, "volume": 2000000},
+        ]
+        ubl_adj, ubl_ev = adjust_bars_for_corporate_actions("UBL", ubl_bars)
+        self.assertEqual(len(ubl_ev), 1)
+        self.assertEqual(ubl_ev[0]["ex_date"], "2025-06-23")
+        self.assertAlmostEqual(ubl_adj[1]["close"], 262.10, places=2)
+        self.assertEqual(ubl_adj[1]["volume"], 1400000)
+        self.assertEqual(ubl_adj[2]["close"], 261.81)
+
+        # 2. MEBL cumulative 2021 (115:100) + 2022 (110:100) bonus dilutions
+        mebl_bars = [
+            {"timestamp": "2021-09-08", "open": 155.0, "high": 161.0, "low": 152.0, "close": 154.63, "volume": 100000},
+            {"timestamp": "2021-09-09", "open": 135.0, "high": 140.0, "low": 133.0, "close": 136.46, "volume": 150000},
+            {"timestamp": "2022-08-19", "open": 137.0, "high": 138.9, "low": 136.1, "close": 137.54, "volume": 200000},
+            {"timestamp": "2022-08-22", "open": 125.9, "high": 126.25, "low": 123.45, "close": 124.43, "volume": 250000},
+        ]
+        mebl_adj, mebl_ev = adjust_bars_for_corporate_actions("MEBL", mebl_bars)
+        self.assertEqual(len(mebl_ev), 2)
+        self.assertAlmostEqual(mebl_adj[0]["close"], round(154.63 / (1.15 * 1.10), 2), places=2)
+        self.assertAlmostEqual(mebl_adj[2]["close"], round(137.54 / 1.10, 2), places=2)
+        self.assertEqual(mebl_adj[3]["close"], 124.43)
+
+        # 3. FFC post-2012 bars stay 1.000x exact (no alteration of recent verified bars)
+        ffc_bars = [
+            {"timestamp": "2026-12-14", "open": 579.49, "high": 580.60, "low": 576.10, "close": 577.71, "volume": 672840},
+            {"timestamp": "2026-12-17", "open": 577.90, "high": 579.10, "low": 573.75, "close": 577.47, "volume": 564570},
+        ]
+        ffc_adj, ffc_ev = adjust_bars_for_corporate_actions("FFC", ffc_bars)
+        self.assertEqual(ffc_ev, [])
+        self.assertEqual(ffc_adj, ffc_bars)
+
+    def test_typo_outlier_and_halted_ghost_quote_filtered(self):
+        with SessionLocal() as db:
+            eng = self._ensure_stock(db, "ENGRO", "Fertilizer")
+            db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == eng.id).delete()
+            db.add_all([
+                HistoricalPrice(stock_id=eng.id, timestamp=datetime(2025, 1, 2), open=452.0, high=484.0, low=451.51, close=478.30, volume=3602326, source="psxdata"),
+                HistoricalPrice(stock_id=eng.id, timestamp=datetime(2025, 1, 3), open=481.99, high=496.0, low=474.01, close=485.38, volume=4496408, source="psxdata"),
+            ])
+            # Also verify isolated >80% 1-day typo spike omission on MUREB
+            mur = self._ensure_stock(db, "MUREB", "Beverages")
+            db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == mur.id).delete()
+            db.add_all([
+                HistoricalPrice(stock_id=mur.id, timestamp=datetime(2016, 9, 8), open=1190.0, high=1205.0, low=1185.0, close=1201.10, volume=85800, source="kaggle"),
+                HistoricalPrice(stock_id=mur.id, timestamp=datetime(2016, 9, 9), open=77.43, high=77.43, low=77.43, close=77.43, volume=200, source="kaggle"),
+                HistoricalPrice(stock_id=mur.id, timestamp=datetime(2016, 9, 15), open=1195.0, high=1210.0, low=1180.0, close=1200.18, volume=53150, source="kaggle"),
+            ])
+            db.commit()
+
+        ghost_quote = {
+            "symbol": "ENGRO",
+            "price": 485.38,
+            "open": None,
+            "high": 485.38,
+            "low": 485.38,
+            "volume": None,
+            "last_traded": "2026-12-18",
+        }
+        self._clear_cache()
+        with patch.object(routes, "_uses_psx_lens", return_value=False), \
+             patch.object(routes.provider, "_quote", return_value=ghost_quote, create=True), \
+             patch.object(routes, "_cached_response", side_effect=lambda k, c, loader: loader()):
+            re = self.client.get("/api/stocks/ENGRO/history?range=1D")
+            self.assertEqual(re.status_code, 200)
+            self.assertEqual([b["timestamp"][:10] for b in re.json()["items"]], ["2025-01-02", "2025-01-03"])
+
+            rm = self.client.get("/api/stocks/MUREB/history?range=1D")
+            self.assertEqual(rm.status_code, 200)
+            mb = rm.json()
+            self.assertEqual([b["timestamp"][:10] for b in mb["items"]], ["2016-09-08", "2016-09-15"])
+            self.assertGreaterEqual(mb["omitted_bars"], 1)
 
 
 if __name__ == "__main__":

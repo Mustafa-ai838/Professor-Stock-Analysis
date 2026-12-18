@@ -1661,98 +1661,58 @@ class PSXLensProviderAdapter:
         return [weekly[k] for k in order]
 
     @staticmethod
-    def _aggregate_monthly(daily_items: list[dict]) -> list[dict]:
-        """Group chronologically ordered daily OHLCV bars into calendar month candles."""
-        monthly: dict[tuple[int, int], dict] = {}
-        order: list[tuple[int, int]] = []
+    def _aggregate_by_period(daily_items: list[dict], key_fn) -> list[dict]:
+        """Group chronologically ordered daily OHLCV bars into normalized period candles."""
+        grouped: dict[Any, dict] = {}
+        order: list[Any] = []
         for bar in daily_items:
-            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
-            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
+            if bar.get("open") is None or bar.get("high") is None or bar.get("low") is None or bar.get("close") is None:
+                continue
+            if bar["open"] <= 0 or bar["high"] <= 0 or bar["low"] <= 0 or bar["close"] <= 0:
+                continue
+            dt_str = str(bar["timestamp"])[:10]
             try:
-                dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
-                key = (dt.year, dt.month)
+                dt = datetime.strptime(dt_str, "%Y-%m-%d")
+                key = key_fn(dt)
             except ValueError:
                 continue
-            if key not in monthly:
+            op = round(float(bar["open"]), 2)
+            cl = round(float(bar["close"]), 2)
+            hi = round(max(float(bar["high"]), op, cl), 2)
+            lo = round(min(float(bar["low"]), op, cl), 2)
+            vol = max(0, int(bar.get("volume") or 0))
+            if key not in grouped:
                 order.append(key)
-                monthly[key] = {
-                    "timestamp": bar["timestamp"],
-                    "open": bar["open"],
-                    "high": bar["high"],
-                    "low": bar["low"],
-                    "close": bar["close"],
-                    "volume": bar["volume"],
+                grouped[key] = {
+                    "timestamp": dt_str,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cl,
+                    "volume": vol,
                 }
             else:
-                m = monthly[key]
-                m["high"] = round(max(m["high"], bar["high"]), 2)
-                m["low"] = round(min(m["low"], bar["low"]), 2)
-                m["close"] = bar["close"]
-                m["volume"] += bar["volume"]
-        return [monthly[k] for k in order]
+                m = grouped[key]
+                m["high"] = round(max(m["high"], hi), 2)
+                m["low"] = round(min(m["low"], lo), 2)
+                m["close"] = cl
+                m["volume"] += vol
+        return [grouped[k] for k in order]
+
+    @staticmethod
+    def _aggregate_monthly(daily_items: list[dict]) -> list[dict]:
+        """Group chronologically ordered daily OHLCV bars into calendar month candles."""
+        return PSXLensProviderAdapter._aggregate_by_period(daily_items, lambda dt: (dt.year, dt.month))
 
     @staticmethod
     def _aggregate_quarterly(daily_items: list[dict]) -> list[dict]:
         """Group chronologically ordered daily OHLCV bars into 3-month quarterly candles."""
-        quarterly: dict[tuple[int, int], dict] = {}
-        order: list[tuple[int, int]] = []
-        for bar in daily_items:
-            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
-            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
-            try:
-                dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
-                q = (dt.month - 1) // 3 + 1
-                key = (dt.year, q)
-            except ValueError:
-                continue
-            if key not in quarterly:
-                order.append(key)
-                quarterly[key] = {
-                    "timestamp": bar["timestamp"],
-                    "open": bar["open"],
-                    "high": bar["high"],
-                    "low": bar["low"],
-                    "close": bar["close"],
-                    "volume": bar["volume"],
-                }
-            else:
-                m = quarterly[key]
-                m["high"] = round(max(m["high"], bar["high"]), 2)
-                m["low"] = round(min(m["low"], bar["low"]), 2)
-                m["close"] = bar["close"]
-                m["volume"] += bar["volume"]
-        return [quarterly[k] for k in order]
+        return PSXLensProviderAdapter._aggregate_by_period(daily_items, lambda dt: (dt.year, (dt.month - 1) // 3 + 1))
 
     @staticmethod
     def _aggregate_yearly(daily_items: list[dict]) -> list[dict]:
         """Group chronologically ordered daily OHLCV bars into 1-year annual candles."""
-        yearly: dict[int, dict] = {}
-        order: list[int] = []
-        for bar in daily_items:
-            if bar.get('open') is None or bar.get('high') is None or bar.get('low') is None or bar.get('close') is None: continue
-            if bar['open'] <= 0 or bar['high'] <= 0 or bar['low'] <= 0 or bar['close'] <= 0: continue
-            try:
-                dt = datetime.strptime(bar["timestamp"][:10], "%Y-%m-%d")
-                key = dt.year
-            except ValueError:
-                continue
-            if key not in yearly:
-                order.append(key)
-                yearly[key] = {
-                    "timestamp": bar["timestamp"],
-                    "open": bar["open"],
-                    "high": bar["high"],
-                    "low": bar["low"],
-                    "close": bar["close"],
-                    "volume": bar["volume"],
-                }
-            else:
-                m = yearly[key]
-                m["high"] = round(max(m["high"], bar["high"]), 2)
-                m["low"] = round(min(m["low"], bar["low"]), 2)
-                m["close"] = bar["close"]
-                m["volume"] += bar["volume"]
-        return [yearly[k] for k in order]
+        return PSXLensProviderAdapter._aggregate_by_period(daily_items, lambda dt: dt.year)
 
     @staticmethod
     def _simulate_intraday_from_daily(symbol: str, daily_items: list[dict], requested: str) -> list[dict]:

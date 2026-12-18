@@ -2,7 +2,6 @@ from typing import Protocol
 
 from .market_data import DemoMarketDataProvider
 from .psx_provider import PSXLensProviderAdapter
-from .pypsx_provider import PyPSXProviderAdapter
 
 
 class MarketDataProvider(Protocol):
@@ -22,6 +21,4 @@ def get_market_data_provider() -> MarketDataProvider:
         return PSXLensProviderAdapter()
     if provider == "demo":
         return DemoMarketDataProvider()
-    if provider == "pypsx":
-        return PyPSXProviderAdapter()
-    raise RuntimeError("DATA_PROVIDER must be 'psxlens', 'pypsx', or the explicitly selected offline 'demo' provider.")
+    raise RuntimeError("DATA_PROVIDER must be 'psxlens' or the explicitly selected offline 'demo' provider.")
