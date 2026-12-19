@@ -320,13 +320,16 @@ export function mergeQuoteIntoBars(
       }
     }
 
-    const nextOpen = isIndex && tf === "1D"
-      ? qPrice
-      : tf === "1D" && (!last.open || last.open <= 0)
-      ? qOpen
-      : last.open;
-    const nextHigh = isIndex && tf === "1D" ? qPrice : Math.max(last.high, qHigh);
-    const nextLow = isIndex && tf === "1D" ? qPrice : Math.min(last.low, qLow);
+    const nextOpen =
+      isIndex && tf === "1D"
+        ? last.open > 0
+          ? last.open
+          : qPrice
+        : tf === "1D" && (!last.open || last.open <= 0)
+        ? qOpen
+        : last.open;
+    const nextHigh = isIndex && tf === "1D" ? Math.max(last.high, qPrice) : Math.max(last.high, qHigh);
+    const nextLow = isIndex && tf === "1D" ? Math.min(last.low, qPrice) : Math.min(last.low, qLow);
     const nextClose = qPrice;
 
     if (

@@ -150,6 +150,9 @@ def fetch_yahoo_daily(
         hi = highs[idx] if idx < len(highs) and highs[idx] is not None else max(op, cl)
         lo = lows[idx] if idx < len(lows) and lows[idx] is not None else min(op, cl)
         vo = int(vols[idx]) if idx < len(vols) and vols[idx] is not None and vols[idx] >= 0 else 0
+        # Skip Yahoo .KA zero-volume flat forward-fill placeholders on holidays / untraded sessions
+        if vo == 0 and round(float(hi), 2) == round(float(lo), 2) == round(float(cl), 2):
+            continue
         by_date[dt_str] = (dt_str, round(float(op), 4), round(float(hi), 4), round(float(lo), 4), round(float(cl), 4), vo)
 
     splits_meta: list[dict[str, Any]] = []
@@ -245,10 +248,15 @@ def fetch_psxlens_quotes_snapshot(
         if max_closed_date and dt_str > max_closed_date:
             continue
         cl_f = float(cl)
-        op = float(row["open"]) if row.get("open") is not None else cl_f
+        raw_open = row.get("open")
+        op = float(raw_open) if raw_open is not None else cl_f
         hi = float(row["high"]) if row.get("high") is not None else max(op, cl_f)
         lo = float(row["low"]) if row.get("low") is not None else min(op, cl_f)
-        vo = max(0, int(row["volume"])) if row.get("volume") is not None else 0
+        raw_vol = row.get("volume")
+        vo = max(0, int(raw_vol)) if raw_vol is not None else 0
+        # Reject halted/suspended carryover snapshot ghosts (no volume and no valid intraday range)
+        if vo <= 0 and (raw_open is None or round(hi, 2) == round(lo, 2)):
+            continue
         out[sym] = (dt_str, round(op, 4), round(hi, 4), round(lo, 4), round(cl_f, 4), vo)
     return out
 
@@ -1237,7 +1245,7 @@ def run_eod_catchup(
                         filtered.append(extra_q)
                     if not filtered and sym in quotes_snap:
                         qb = quotes_snap[sym]
-                        if qb[0] > cur_last:
+                        if qb[0] > cur_last and (qb[5] > 0 or round(qb[2], 2) > round(qb[3], 2)):
                             filtered.append(qb)
                     return sym, sorted(filtered, key=lambda x: x[0]), None
                 except Exception as exc:
@@ -1288,6 +1296,8 @@ def run_eod_catchup(
                         continue
                     norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume)
                     if norm is None:
+                        continue
+                    if sdc.source == "PSX_LENS" and norm[4] <= 0 and norm[0] == norm[1] == norm[2] == norm[3]:
                         continue
                     bucket = stock_only_bars.setdefault(sdc.symbol, [])
                     if not any(item[0] == sdc.trade_date for item in bucket):

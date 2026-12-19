@@ -3,7 +3,7 @@ import logging
 import math
 import os
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
@@ -19,6 +19,7 @@ from ..database.session import get_db_init_error, is_ephemeral_storage, sanitize
 from ..models import (
     DividendRecord,
     HistoricalPrice,
+    IntradayTick,
     PortfolioHolding,
     PriceAlert,
     ScreenerSetting,
@@ -189,6 +190,8 @@ def _load_deduped_historical_daily_bars(
         op, hi, lo, cl, vol, was_norm = norm
         rank = (
             source_rank(pt_source),
+            1 if (hi > lo and vol > 0) else 0,
+            1 if vol > 0 else 0,
             1 if (pt_flag or 0) == 0 else 0,
             1 if (pt_open is not None and pt_open > 0) else 0,
             int(pt_id or 0),
@@ -1358,6 +1361,8 @@ def stock_history(
             if norm is None:
                 continue
             op, hi, lo, cl, vol, was_norm = norm
+            if sdc.source == "PSX_LENS" and vol <= 0 and op == hi == lo == cl:
+                continue
             existing = daily_by_date.get(dt_str)
             if existing is None:
                 daily_by_date[dt_str] = {
@@ -1477,13 +1482,39 @@ def stock_history(
                 safe_high = max(float(q_high) if q_high is not None and q_high > 0 else float(q_price), safe_open, float(q_price))
                 safe_low = min(float(q_low) if q_low is not None and q_low > 0 else float(q_price), safe_open, float(q_price))
                 safe_vol = int(q_vol) if q_vol is not None and q_vol >= 0 else 0
-                is_ghost_halted = False
-                if daily_items and last_ts < q_date and q_open is None and safe_vol == 0 and round(safe_high, 2) == round(safe_low, 2) == round(float(q_price), 2):
+                if last_ts < q_date and (q_open is None or q_vol is None):
                     try:
-                        if (datetime.strptime(q_date, "%Y-%m-%d") - datetime.strptime(last_ts, "%Y-%m-%d")).days > 14:
-                            is_ghost_halted = True
-                    except ValueError:
+                        pkt_tz = timezone(timedelta(hours=5))
+                        q_day_start_utc = datetime.strptime(q_date, "%Y-%m-%d").replace(tzinfo=pkt_tz).astimezone(timezone.utc).replace(tzinfo=None)
+                        q_day_end_utc = q_day_start_utc + timedelta(days=1)
+                        day_ticks = db.scalars(
+                            select(IntradayTick)
+                            .where(
+                                IntradayTick.symbol == stock_symbol,
+                                IntradayTick.recorded_at >= q_day_start_utc,
+                                IntradayTick.recorded_at < q_day_end_utc,
+                                IntradayTick.price > 0,
+                            )
+                            .order_by(IntradayTick.recorded_at.asc(), IntradayTick.id.asc())
+                        ).all()
+                        if day_ticks:
+                            t_prices = [float(t.price) for t in day_ticks if t.price and t.price > 0]
+                            if t_prices:
+                                if q_open is None:
+                                    safe_open = t_prices[0]
+                                safe_high = max(safe_high, safe_open, max(t_prices))
+                                safe_low = min(safe_low, safe_open, min(t_prices))
+                            max_t_vol = max(int(t.volume or 0) for t in day_ticks)
+                            if max_t_vol > safe_vol:
+                                safe_vol = max_t_vol
+                    except Exception:
                         pass
+                is_ghost_halted = bool(
+                    daily_items
+                    and last_ts < q_date
+                    and safe_vol == 0
+                    and (q_open is None or round(safe_high, 2) == round(safe_low, 2) == round(float(q_price), 2))
+                )
                 if not is_ghost_halted:
                     if not daily_items or last_ts < q_date:
                         daily_items.append({

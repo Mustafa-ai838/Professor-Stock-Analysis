@@ -600,6 +600,113 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
             self.assertEqual([b["timestamp"][:10] for b in mb["items"]], ["2016-09-08", "2016-09-15"])
             self.assertGreaterEqual(mb["omitted_bars"], 1)
 
+    def test_phase7_daily_ghost_carryover_blocked_and_intraday_tick_open_enriched(self):
+        from unittest.mock import MagicMock
+        from app.services.eod_history import fetch_psxlens_quotes_snapshot, fetch_yahoo_daily
+
+        # 1. fetch_psxlens_quotes_snapshot must reject vol=0 / volume=None flat carryover ghosts
+        mock_client = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "data": [
+                {"symbol": "CECL", "last_traded": "2026-12-18", "price": 100.0, "open": None, "high": 100.0, "low": 100.0, "volume": None},
+                {"symbol": "HIRAT", "last_traded": "2026-12-18", "price": 3.56, "open": None, "high": 3.56, "low": 3.56, "volume": 0},
+                {"symbol": "MCB", "last_traded": "2026-12-18", "price": 383.57, "open": 386.5, "high": 387.0, "low": 382.1, "volume": 160607},
+            ]
+        }
+        mock_client.get.return_value = mock_resp
+        snap = fetch_psxlens_quotes_snapshot(mock_client, max_closed_date="2026-12-18")
+        self.assertNotIn("CECL", snap)
+        self.assertNotIn("HIRAT", snap)
+        self.assertIn("MCB", snap)
+
+        # 2. fetch_yahoo_daily must skip vol=0 flat holiday placeholder bars
+        y_resp = MagicMock()
+        y_resp.status_code = 200
+        y_resp.json.return_value = {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": [1467763200, 1467849600],  # 2016-07-06, 2016-07-07 (Eid)
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [28.0, 28.0],
+                                    "high": [28.0, 29.1],
+                                    "low": [28.0, 27.5],
+                                    "close": [28.0, 28.9],
+                                    "volume": [0, 15000],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        y_client = MagicMock()
+        y_client.get.return_value = y_resp
+        y_bars, _ = fetch_yahoo_daily(y_client, "MCBIM")
+        self.assertEqual([b[0] for b in y_bars], ["2016-07-07"])
+
+        # 3. load_history blocks <14-day halted zero-vol SDC/quote ghosts AND enriches open=None from IntradayTicks
+        try:
+            with SessionLocal() as db:
+                cecl = self._ensure_stock(db, "CECL", "Misc")
+                lot = self._ensure_stock(db, "LOTCHEM", "Chemical")
+                ubl = self._ensure_stock(db, "UBL", "Commercial Banks")
+                for st in (cecl, lot, ubl):
+                    db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == st.id).delete()
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["CECL", "LOTCHEM", "UBL"])).delete(synchronize_session=False)
+                db.query(IntradayTick).filter(IntradayTick.symbol == "UBL").delete()
+
+                db.add_all([
+                    HistoricalPrice(stock_id=cecl.id, timestamp=datetime(2019, 2, 12), open=100.0, high=100.0, low=100.0, close=100.0, volume=500, source="psxdata"),
+                    SectorDailyClose(symbol="CECL", trade_date="2026-12-18", open=100.0, high=100.0, low=100.0, close=100.0, volume=0, source="PSX_LENS"),
+                    HistoricalPrice(stock_id=lot.id, timestamp=datetime(2026, 11, 27), open=25.5, high=26.0, low=25.0, close=25.21, volume=1412734, source="psxdata"),
+                    HistoricalPrice(stock_id=ubl.id, timestamp=datetime(2026, 12, 17), open=303.5, high=306.0, low=298.0, close=301.73, volume=2957649, source="psxdata"),
+                    # Real intraday ticks collected on 2026-12-18 PKT for UBL
+                    IntradayTick(symbol="UBL", price=303.99, volume=50000, recorded_at=datetime(2026, 12, 18, 4, 35)),
+                    IntradayTick(symbol="UBL", price=304.80, volume=300000, recorded_at=datetime(2026, 12, 18, 6, 10)),
+                    IntradayTick(symbol="UBL", price=300.20, volume=860175, recorded_at=datetime(2026, 12, 18, 9, 45)),
+                ])
+                db.commit()
+
+            def _mock_quote(sym):
+                if sym == "LOTCHEM":
+                    return {"symbol": "LOTCHEM", "price": 25.21, "open": None, "high": 25.21, "low": 25.21, "volume": None, "last_traded": "2026-12-08"}
+                if sym == "UBL":
+                    return {"symbol": "UBL", "price": 302.27, "open": None, "high": 303.7, "low": 300.26, "volume": None, "last_traded": "2026-12-18"}
+                return None
+
+            self._clear_cache()
+            with patch.object(routes, "_uses_psx_lens", return_value=False), \
+                 patch.object(routes.provider, "_quote", side_effect=_mock_quote, create=True), \
+                 patch.object(routes, "_cached_response", side_effect=lambda k, c, loader: loader()):
+                r_cecl = self.client.get("/api/stocks/CECL/history?range=1D")
+                self.assertEqual([b["timestamp"][:10] for b in r_cecl.json()["items"]], ["2019-02-12"])
+
+                r_lot = self.client.get("/api/stocks/LOTCHEM/history?range=1D")
+                self.assertEqual([b["timestamp"][:10] for b in r_lot.json()["items"]], ["2026-11-27"])
+
+                r_ubl = self.client.get("/api/stocks/UBL/history?range=1D")
+                u_items = r_ubl.json()["items"]
+                self.assertEqual([b["timestamp"][:10] for b in u_items], ["2026-12-17", "2026-12-18"])
+                self.assertEqual(u_items[-1]["open"], 303.99)
+                self.assertEqual(u_items[-1]["high"], 304.80)
+                self.assertEqual(u_items[-1]["low"], 300.20)
+                self.assertEqual(u_items[-1]["close"], 302.27)
+                self.assertEqual(u_items[-1]["volume"], 860175)
+        finally:
+            with SessionLocal() as db:
+                for s in ("CECL", "LOTCHEM", "UBL"):
+                    st = db.scalar(select(Stock).where(Stock.symbol == s))
+                    if st:
+                        db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == st.id).delete()
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["CECL", "LOTCHEM", "UBL"])).delete(synchronize_session=False)
+                db.query(IntradayTick).filter(IntradayTick.symbol == "UBL").delete()
+                db.commit()
+
     def test_phase3_extended_splits_reverse_splits_rights_and_typo_outliers(self):
         from app.services.corporate_actions import (
             adjust_bars_for_corporate_actions,
