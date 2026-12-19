@@ -1207,6 +1207,25 @@ def run_eod_catchup(
         )
 
         still_stale: list[str] = []
+        if quotes_snap or post_close_summary:
+            today_sdc_vol = {
+                str(sym_r).upper(): int(vol_r or 0)
+                for sym_r, vol_r in db.execute(
+                    select(SectorDailyClose.symbol, SectorDailyClose.volume).where(
+                        SectorDailyClose.trade_date == max_closed_date
+                    )
+                ).all()
+            }
+            for sym in all_symbols:
+                if sym in stale_symbols:
+                    continue
+                sbar = post_close_summary.get(sym) if not market_is_open else None
+                if sbar is None or sbar[0] != max_closed_date:
+                    sbar = quotes_snap.get(sym)
+                if sbar is not None and sbar[0] == max_closed_date and sym in today_sdc_vol:
+                    if sbar[5] > today_sdc_vol[sym]:
+                        fetched_bars[sym] = [sbar]
+
         if stale_symbols:
             for sym in stale_symbols:
                 bar = post_close_summary.get(sym) if latest_trading_dt == max_closed_date and not market_is_open else None
@@ -1252,7 +1271,7 @@ def run_eod_catchup(
                 except Exception as exc:
                     return sym, [], f"{sym}: {type(exc).__name__}"
 
-            workers = 12 if os.getenv("VERCEL") else 10
+            workers = 4 if os.getenv("VERCEL") else 6
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for sym, sym_bars, sym_err in pool.map(fetch_sym_catchup, still_stale):
                     if sym_bars:
