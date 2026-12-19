@@ -20,10 +20,75 @@ export interface PeriodVolumeBaseline {
   lastSessionVolume?: number | null;
   priorPeriodVolume: number;
   priorComputed: boolean;
+  lastIntradayDay?: string;
+  priorDayBucketsVolume?: number;
 }
 
 const AGGREGATED_TFS = new Set(["1W", "1M", "3M", "1Y"]);
 const INTRADAY_TFS = new Set(["5M", "15M", "1H", "4H"]);
+
+function getPktParts(input: string | Date): {
+  ymd: string;
+  weekday: number;
+  mins: number;
+  year: number;
+  month: number;
+  day: number;
+} | null {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Karachi",
+    weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const wdMap: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+  const val = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const wd = wdMap[val("weekday")];
+  const year = Number(val("year"));
+  const month = Number(val("month"));
+  const day = Number(val("day"));
+  const hour = Number(val("hour")) % 24;
+  const minute = Number(val("minute"));
+  if (wd === undefined || !Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return null;
+  }
+  const ymd = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { ymd, weekday: wd, mins: hour * 60 + minute, year, month, day };
+}
+
+export function getPsxIntradayBucketUtcIso(input: string | Date, timeframe: string): string | null {
+  const tf = timeframe.toUpperCase();
+  if (tf !== "1H" && tf !== "4H") return null;
+  const pkt = getPktParts(input);
+  if (!pkt || pkt.weekday >= 5) return null;
+
+  let bucketMin: number | null = null;
+  if (pkt.weekday < 4) {
+    if (pkt.mins < 570 || pkt.mins > 935) return null;
+    const offset = Math.min(359, Math.max(0, pkt.mins - 570));
+    const step = tf === "1H" ? 60 : 240;
+    bucketMin = 570 + Math.floor(offset / step) * step;
+  } else if (pkt.mins >= 570 && pkt.mins <= 725) {
+    const offset = Math.min(149, Math.max(0, pkt.mins - 570));
+    bucketMin = tf === "1H" ? 570 + Math.floor(offset / 60) * 60 : 570;
+  } else if (pkt.mins >= 870 && pkt.mins <= 995) {
+    const offset = Math.min(119, Math.max(0, pkt.mins - 870));
+    bucketMin = tf === "1H" ? 870 + Math.floor(offset / 60) * 60 : 870;
+  }
+
+  if (bucketMin === null) return null;
+  const bHour = Math.floor(bucketMin / 60);
+  const bMinute = bucketMin % 60;
+  // PKT is fixed UTC+05:00 with no DST
+  const utcMs = Date.UTC(pkt.year, pkt.month - 1, pkt.day, bHour - 5, bMinute, 0);
+  return new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
 
 function parseYmdUtc(dateStr: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
@@ -80,12 +145,25 @@ export function createPeriodBaseline(
     typeof lastSessionVolume === "number" && Number.isFinite(lastSessionVolume) && lastSessionVolume >= 0
       ? lastSessionVolume
       : null;
+  let lastIntradayDay: string | undefined;
+  let priorDayBucketsVolume = 0;
+  if (INTRADAY_TFS.has(tf)) {
+    lastIntradayDay = getPktParts(last.timestamp)?.ymd ?? last.timestamp.slice(0, 10);
+    for (let i = 0; i < items.length - 1; i += 1) {
+      const barDay = getPktParts(items[i].timestamp)?.ymd ?? items[i].timestamp.slice(0, 10);
+      if (barDay === lastIntradayDay) {
+        priorDayBucketsVolume += Math.max(0, Number(items[i].volume) || 0);
+      }
+    }
+  }
   return {
     key: `${symbol.toUpperCase()}:${tf}:${periodKey}`,
     historyLastDate,
     lastSessionVolume: cleanSessionVol,
     priorPeriodVolume: tf === "1D" ? 0 : Math.max(0, Number(last.volume) || 0),
     priorComputed: tf === "1D",
+    lastIntradayDay,
+    priorDayBucketsVolume,
   };
 }
 
@@ -112,7 +190,71 @@ export function mergeQuoteIntoBars(
   const qDateValid = parseYmdUtc(qDateRaw) ? qDateRaw : "";
 
   if (INTRADAY_TFS.has(tf)) {
-    const lastDay = last.timestamp.slice(0, 10);
+    const qVolInt =
+      typeof quote.volume === "number" && Number.isFinite(quote.volume) && quote.volume >= 0
+        ? quote.volume
+        : null;
+    const qSourceTs = quote.updated_at || new Date();
+    const pktParts = getPktParts(qSourceTs);
+    const bucketIso =
+      (tf === "1H" || tf === "4H") && !isIndex
+        ? getPsxIntradayBucketUtcIso(qSourceTs, tf)
+        : null;
+
+    if (bucketIso && qDateValid && (!pktParts || qDateValid === pktParts.ymd)) {
+      if (bucketIso < last.timestamp) return prevBars;
+      if (bucketIso === last.timestamp) {
+        const nextHigh = Math.max(last.high, qPrice);
+        const nextLow = Math.min(last.low, qPrice);
+        const nextClose = qPrice;
+        const nextVolume =
+          qVolInt !== null && baseline && baseline.lastIntradayDay === qDateValid
+            ? Math.max(last.volume ?? 0, Math.max(0, qVolInt - (baseline.priorDayBucketsVolume ?? 0)))
+            : (last.volume ?? 0);
+        if (
+          nextClose === last.close &&
+          nextHigh === last.high &&
+          nextLow === last.low &&
+          nextVolume === last.volume
+        ) {
+          return prevBars;
+        }
+        const nextBars = prevBars.slice();
+        nextBars[nextBars.length - 1] = {
+          ...last,
+          high: nextHigh,
+          low: nextLow,
+          close: nextClose,
+          volume: nextVolume,
+        };
+        return nextBars;
+      }
+
+      const lastPktDay = getPktParts(last.timestamp)?.ymd ?? last.timestamp.slice(0, 10);
+      const nextPriorDayVol =
+        lastPktDay === qDateValid
+          ? (baseline?.lastIntradayDay === qDateValid ? (baseline.priorDayBucketsVolume ?? 0) : 0) +
+            Math.max(0, Number(last.volume) || 0)
+          : 0;
+      if (baseline) {
+        baseline.lastIntradayDay = qDateValid;
+        baseline.priorDayBucketsVolume = nextPriorDayVol;
+      }
+      const newVol = qVolInt !== null ? Math.max(0, qVolInt - nextPriorDayVol) : 0;
+      return [
+        ...prevBars,
+        {
+          timestamp: bucketIso,
+          open: qPrice,
+          high: qPrice,
+          low: qPrice,
+          close: qPrice,
+          volume: newVol,
+        },
+      ];
+    }
+
+    const lastDay = getPktParts(last.timestamp)?.ymd ?? last.timestamp.slice(0, 10);
     if (!qDateValid || qDateValid !== lastDay) return prevBars;
     const nextClose = qPrice;
     const nextHigh = Math.max(last.high, nextClose);

@@ -196,9 +196,9 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
             self._ensure_stock(db, "OGDC", "Oil & Gas Exploration")
             db.query(IntradayTick).filter(IntradayTick.symbol == "OGDC").delete()
             db.add_all([
-                IntradayTick(symbol="OGDC", price=301.0, volume=10000, recorded_at=datetime(2026, 12, 10, 5, 15)),
-                IntradayTick(symbol="OGDC", price=303.5, volume=25000, recorded_at=datetime(2026, 12, 10, 5, 45)),
-                IntradayTick(symbol="OGDC", price=302.25, volume=40000, recorded_at=datetime(2026, 12, 10, 6, 15)),
+                IntradayTick(symbol="OGDC", price=301.0, volume=10000, recorded_at=datetime(2026, 12, 10, 4, 45)),
+                IntradayTick(symbol="OGDC", price=303.5, volume=25000, recorded_at=datetime(2026, 12, 10, 5, 15)),
+                IntradayTick(symbol="OGDC", price=302.25, volume=40000, recorded_at=datetime(2026, 12, 10, 5, 45)),
             ])
             db.commit()
 

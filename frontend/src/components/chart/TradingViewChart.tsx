@@ -449,26 +449,31 @@ export function TradingViewChart({
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
           const d = toUtcDateFromChartTime(time);
           if (!d) return null;
+          const tz = isIntraday ? "Asia/Karachi" : "UTC";
           if (tickMarkType === TickMarkType.Year) {
-            return String(d.getUTCFullYear());
+            return isIntraday
+              ? d.toLocaleString("en-US", { year: "numeric", timeZone: tz })
+              : String(d.getUTCFullYear());
           }
           if (tickMarkType === TickMarkType.Month) {
-            return d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+            return d.toLocaleString("en-US", { month: "short", timeZone: tz });
           }
           if (tickMarkType === TickMarkType.DayOfMonth) {
             const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
             const curLen = latestDataRef.current.cleanBars.length;
             const visibleCount = logical ? logical.to - logical.from : initialVisibleCount(timeframe, curLen, container.clientWidth);
-            const zoomThreshold = isIntraday ? 60 : 40;
+            const zoomThreshold = isIntraday ? 90 : 40;
             if (visibleCount <= zoomThreshold) {
-              return String(d.getUTCDate());
+              return isIntraday
+                ? d.toLocaleString("en-US", { day: "numeric", timeZone: tz })
+                : String(d.getUTCDate());
             }
             return "";
           }
           if (tickMarkType === TickMarkType.Time || tickMarkType === TickMarkType.TimeWithSeconds) {
             const logical = chartRef.current?.timeScale().getVisibleLogicalRange();
             const visibleCount = logical ? logical.to - logical.from : 120;
-            if (visibleCount <= 70) {
+            if (visibleCount <= 180) {
               const t = d.toLocaleTimeString("en-GB", {
                 timeZone: "Asia/Karachi",
                 hour: "2-digit",
@@ -483,6 +488,27 @@ export function TradingViewChart({
           return null;
         },
       },
+      localization: isIntraday
+        ? {
+            timeFormatter: (time: Time) => {
+              const d = toUtcDateFromChartTime(time);
+              if (!d) return "";
+              const datePart = d.toLocaleDateString("en-GB", {
+                timeZone: "Asia/Karachi",
+                day: "2-digit",
+                month: "short",
+                year: "2-digit",
+              });
+              const timePart = d.toLocaleTimeString("en-GB", {
+                timeZone: "Asia/Karachi",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              });
+              return `${datePart} ${timePart}`;
+            },
+          }
+        : undefined,
       kineticScroll: {
         mouse: true,
         touch: true,

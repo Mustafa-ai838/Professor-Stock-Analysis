@@ -104,6 +104,15 @@ export interface HistoryDataQuality {
   missing_recent_sessions?: string[];
   adjustment_policy?: string;
   intraday_source?: string;
+  session_anchoring?: string;
+  tick_count?: number;
+  valid_session_ticks?: number;
+  dropped_off_session?: number;
+  days_covered?: number;
+  sparse_days?: number;
+  partial_coverage?: boolean;
+  earliest_tick?: string | null;
+  latest_tick?: string | null;
 }
 
 export interface HistoryResponse {

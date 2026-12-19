@@ -57,7 +57,9 @@ from ..services import (
 )
 from ..services.intraday_collector import (
     build_intraday_candles,
+    build_intraday_candles_with_meta,
     collect_once_if_due,
+    is_intraday_symbol_enabled,
     record_ticks_from_quotes,
 )
 from ..services.cache import market_data_cache
@@ -1215,8 +1217,33 @@ def stock_history(
             raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
 
         def load_intraday():
-            candles = build_intraday_candles(db, stock.symbol, requested) if requested in {"1H", "4H"} else []
+            if requested in {"1H", "4H"} and is_intraday_symbol_enabled(stock.symbol):
+                live_q: dict[str, Any] | None = None
+                if _uses_psx_lens() and market_data_config.is_market_open_now() and hasattr(provider, "_quote"):
+                    try:
+                        q_res = provider._quote(stock.symbol)
+                        q_obj = q_res[0] if isinstance(q_res, tuple) else q_res
+                        if isinstance(q_obj, dict):
+                            live_q = q_obj
+                    except Exception:
+                        live_q = None
+                candles, intra_meta = build_intraday_candles_with_meta(
+                    db,
+                    stock.symbol,
+                    requested,
+                    live_quote=live_q,
+                )
+            else:
+                candles, intra_meta = [], {
+                    "intraday_source": "unavailable",
+                    "adjustment_policy": "unadjusted_exchange",
+                }
             if candles:
+                ca_events = intra_meta.get("corporate_actions") or []
+                note = (
+                    f"Genuine {requested} bars built strictly from collected PSX intraday market snapshots "
+                    f"({intra_meta.get('days_covered', 1)} trading day(s); gaps without snapshots are omitted)."
+                )
                 return {
                     "symbol": stock.symbol,
                     "range": requested,
@@ -1224,12 +1251,22 @@ def stock_history(
                     "data_source": f"{provider.source}_TICKS" if _uses_psx_lens() else "INTRADAY_TICKS",
                     "last_session": str(candles[-1]["timestamp"])[:10],
                     "last_session_volume": int(candles[-1].get("volume") or 0),
-                    "last_updated": _utc_iso(stock.updated_at),
+                    "last_updated": intra_meta.get("latest_tick") or _utc_iso(stock.updated_at),
                     "no_data": False,
-                    "high_low_note": f"Genuine {requested} bars built strictly from collected PSX intraday market snapshots.",
+                    "high_low_note": note,
                     "data_quality": {
-                        "adjustment_policy": "unadjusted_exchange",
-                        "intraday_source": "collected_ticks",
+                        "adjustment_policy": "split_and_bonus_adjusted" if ca_events else "unadjusted_exchange",
+                        "corporate_actions": ca_events,
+                        "intraday_source": intra_meta.get("intraday_source", "collected_ticks"),
+                        "session_anchoring": intra_meta.get("session_anchoring"),
+                        "tick_count": intra_meta.get("tick_count"),
+                        "valid_session_ticks": intra_meta.get("valid_session_ticks"),
+                        "dropped_off_session": intra_meta.get("dropped_off_session"),
+                        "days_covered": intra_meta.get("days_covered"),
+                        "sparse_days": intra_meta.get("sparse_days"),
+                        "partial_coverage": intra_meta.get("partial_coverage"),
+                        "earliest_tick": intra_meta.get("earliest_tick"),
+                        "latest_tick": intra_meta.get("latest_tick"),
                     },
                 }
             detail_msg = (
@@ -1251,6 +1288,7 @@ def stock_history(
                 "data_quality": {
                     "adjustment_policy": "unadjusted_exchange",
                     "intraday_source": "unavailable",
+                    "session_anchoring": intra_meta.get("session_anchoring"),
                 },
             }
 
@@ -3316,6 +3354,55 @@ def save_stock_note(
     }
 
 
+def _require_cron_auth(
+    path_label: str,
+    authorization: str | None,
+    x_cron_secret: str | None,
+    secret: str | None,
+) -> None:
+    configured_secret = (os.getenv("CRON_SECRET") or "").strip()
+    is_hosted = bool(os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT"))
+    if is_hosted and not configured_secret:
+        logger.error("Rejected %s request: CRON_SECRET is not configured in hosted environment.", path_label)
+        raise HTTPException(status_code=401, detail="CRON_SECRET is not configured.")
+    if configured_secret:
+        auth_val = (authorization or "").strip()
+        bearer_token = auth_val[7:].strip() if auth_val.lower().startswith("bearer ") else auth_val
+        token = bearer_token or (x_cron_secret or "").strip() or (secret or "").strip()
+        if not token or not secrets.compare_digest(token, configured_secret):
+            logger.warning("Rejected unauthorized %s request.", path_label)
+            raise HTTPException(status_code=401, detail="Invalid cron authorization.")
+
+
+@router.api_route("/cron/intraday", methods=["GET", "POST"])
+def cron_intraday_collect(
+    response: Response,
+    authorization: str | None = Header(default=None),
+    x_cron_secret: str | None = Header(default=None),
+    secret: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Scheduled intraday collector hook: captures live PSX quote+volume snapshots during market hours."""
+    _no_store(response)
+    _require_cron_auth("/api/cron/intraday", authorization, x_cron_secret, secret)
+    if not market_data_config.is_market_open_now():
+        return {"status": "skipped", "reason": "market_closed", "ticks_inserted": 0}
+    if not _uses_psx_lens():
+        return {"status": "skipped", "reason": "non_live_provider", "ticks_inserted": 0}
+    payload = provider.batch_quotes(None)
+    live_items = [
+        item for item in payload.get("items", [])
+        if isinstance(item, dict) and item.get("freshness_status") == "LIVE"
+    ]
+    inserted = record_ticks_from_quotes(db, live_items) if live_items else 0
+    return {
+        "status": "ok",
+        "live_quotes": len(live_items),
+        "ticks_inserted": inserted,
+        "last_updated": payload.get("last_updated"),
+    }
+
+
 @router.api_route("/cron/daily", methods=["GET", "POST"])
 def cron_daily_update(
     response: Response,
@@ -3326,18 +3413,7 @@ def cron_daily_update(
 ):
     """Scheduled daily cloud job: DB keep-alive, idempotent EOD catch-up to DB, and sector returns refresh."""
     _no_store(response)
-    configured_secret = (os.getenv("CRON_SECRET") or "").strip()
-    is_hosted = bool(os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT"))
-    if is_hosted and not configured_secret:
-        logger.error("Rejected /api/cron/daily request: CRON_SECRET is not configured in hosted environment.")
-        raise HTTPException(status_code=401, detail="CRON_SECRET is not configured.")
-    if configured_secret:
-        auth_val = (authorization or "").strip()
-        bearer_token = auth_val[7:].strip() if auth_val.lower().startswith("bearer ") else auth_val
-        token = bearer_token or (x_cron_secret or "").strip() or (secret or "").strip()
-        if not token or not secrets.compare_digest(token, configured_secret):
-            logger.warning("Rejected unauthorized /api/cron/daily request.")
-            raise HTTPException(status_code=401, detail="Invalid cron authorization.")
+    _require_cron_auth("/api/cron/daily", authorization, x_cron_secret, secret)
 
     db.execute(select(1))
     keepalive_ts = utc_now_iso()
