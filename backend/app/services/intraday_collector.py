@@ -232,7 +232,11 @@ def record_ticks_from_quotes(
                 continue
             seen.add(sym)
             vol = q.get("volume")
-            clean_vol = int(vol) if isinstance(vol, (int, float)) and math.isfinite(float(vol)) and vol >= 0 else 0
+            clean_vol = (
+                min(2_147_483_647, int(vol))
+                if isinstance(vol, (int, float)) and math.isfinite(float(vol)) and vol >= 0
+                else 0
+            )
             candidates.append((sym, round(float(price), 2), clean_vol))
         if not candidates:
             return 0

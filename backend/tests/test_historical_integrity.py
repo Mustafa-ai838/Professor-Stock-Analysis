@@ -250,12 +250,14 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
                 {
                     "ENGROH": [
                         ("2026-12-08", 299.0, 302.0, 298.0, 300.0, 50000),
-                        ("2026-12-09", 300.0, 305.0, 299.5, 304.25, 88000),
+                        ("2026-12-09", 300.0, 305.0, 299.5, 304.25, 9990000000),
                     ]
                 },
-                sector_map={},  # intentionally NOT in sector_map -> existing Stock still must sync!
+                sector_map={},  # intentionally NOT in sector_map -> existing Stock still must sync cleanly & clamp >int32 volume!
             )
             self.assertEqual(inserted, 1)
+            db.refresh(stock)
+            self.assertEqual(stock.volume, 2_147_483_647)
             remaining = db.scalars(
                 select(HistoricalPrice)
                 .where(HistoricalPrice.stock_id == stock.id)

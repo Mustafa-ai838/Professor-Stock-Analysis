@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 KSE100_SYMBOL = "KSE100"
 SPLIT_DROP_THRESHOLD = -0.38
+PG_INT32_MAX = 2_147_483_647
 DATA_FILE = Path(__file__).resolve().parents[1] / "data" / "sector_history_eod.json"
 
 try:
@@ -726,7 +727,7 @@ def sync_legacy_historical_prices(
                 sector_id=sector.id,
                 price=round(last_close, 2),
                 change_pct=chg_pct,
-                volume=int(valid_bars[-1][5] or 0),
+                volume=min(PG_INT32_MAX, max(0, int(valid_bars[-1][5] or 0))),
                 market_cap=0.0,
                 dividend_yield=0.0,
             )
@@ -737,7 +738,7 @@ def sync_legacy_historical_prices(
             stock.price = round(last_close, 2)
             stock.change_pct = chg_pct
             if valid_bars[-1][5] > 0:
-                stock.volume = int(valid_bars[-1][5])
+                stock.volume = min(PG_INT32_MAX, int(valid_bars[-1][5]))
 
         min_dt = datetime.strptime(valid_bars[0][0], "%Y-%m-%d")
         rows_since_min = db.scalars(
@@ -764,7 +765,7 @@ def sync_legacy_historical_prices(
             row = existing_hp.get(dt_str)
             if row is not None:
                 if abs(row.close - cl) > 0.01 or abs(row.open - op) > 0.01 or abs(row.high - hi) > 0.01 or abs(row.low - lo) > 0.01 or (row.source is None):
-                    row.open, row.high, row.low, row.close, row.volume = op, hi, lo, cl, vo
+                    row.open, row.high, row.low, row.close, row.volume = op, hi, lo, cl, min(PG_INT32_MAX, max(0, int(vo)))
                     row.source = row.source or "PSX_LENS"
                 continue
             to_add.append(
@@ -775,7 +776,7 @@ def sync_legacy_historical_prices(
                     high=hi,
                     low=lo,
                     close=cl,
-                    volume=max(0, int(vo)),
+                    volume=min(PG_INT32_MAX, max(0, int(vo))),
                     source="PSX_LENS",
                 )
             )
