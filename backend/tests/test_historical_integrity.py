@@ -600,6 +600,120 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
             self.assertEqual([b["timestamp"][:10] for b in mb["items"]], ["2016-09-08", "2016-09-15"])
             self.assertGreaterEqual(mb["omitted_bars"], 1)
 
+    def test_phase3_extended_splits_reverse_splits_rights_and_typo_outliers(self):
+        from app.services.corporate_actions import (
+            adjust_bars_for_corporate_actions,
+            filter_isolated_typo_outliers,
+        )
+
+        # 1. NICL 1:2 reverse split (2014-01-16): pre-split prices must double (~7.53 -> ~15.06)
+        nicl_bars = [
+            {"timestamp": "2014-01-01", "open": 7.50, "high": 7.60, "low": 7.40, "close": 7.53, "volume": 1000},
+            {"timestamp": "2014-01-16", "open": 15.00, "high": 15.50, "low": 14.90, "close": 15.42, "volume": 2000},
+        ]
+        nicl_adj, nicl_ev = adjust_bars_for_corporate_actions("NICL", nicl_bars)
+        self.assertEqual(len(nicl_ev), 1)
+        self.assertEqual(nicl_ev[0]["ex_date"], "2014-01-16")
+        self.assertAlmostEqual(nicl_adj[0]["close"], 15.06, places=2)
+        self.assertEqual(nicl_adj[0]["volume"], 500)
+
+        # 2. ICIBL Sindh High Court share capital reduction (~84.89% reduction -> factor 0.151134 on 2026-07-13)
+        icibl_bars = [
+            {"timestamp": "2026-07-10", "open": 4.07, "high": 4.10, "low": 4.00, "close": 4.07, "volume": 246861},
+            {"timestamp": "2026-07-13", "open": 24.24, "high": 24.24, "low": 24.24, "close": 24.24, "volume": 299849},
+        ]
+        icibl_adj, icibl_ev = adjust_bars_for_corporate_actions("ICIBL", icibl_bars)
+        self.assertEqual(len(icibl_ev), 1)
+        self.assertAlmostEqual(icibl_adj[0]["close"], round(4.07 / 0.151134, 2), places=2)
+        self.assertEqual(icibl_adj[1]["close"], 24.24)
+
+        # 3. BECO 10:1 split & LSECL multi-stage 2:1 + 5:1 split
+        beco_bars = [
+            {"timestamp": "2025-11-14", "open": 34.5, "high": 35.5, "low": 34.0, "close": 35.0, "volume": 100000},
+            {"timestamp": "2025-11-17", "open": 3.55, "high": 4.0, "low": 3.5, "close": 3.98, "volume": 1000000},
+        ]
+        beco_adj, beco_ev = adjust_bars_for_corporate_actions("BECO", beco_bars)
+        self.assertEqual(len(beco_ev), 1)
+        self.assertAlmostEqual(beco_adj[0]["close"], 3.50, places=2)
+
+        lsecl_bars = [
+            {"timestamp": "2025-12-12", "open": 9.5, "high": 9.8, "low": 9.4, "close": 9.68, "volume": 100000},
+            {"timestamp": "2025-12-15", "open": 4.6, "high": 4.7, "low": 4.5, "close": 4.63, "volume": 200000},
+            {"timestamp": "2026-12-04", "open": 6.8, "high": 7.1, "low": 6.7, "close": 7.01, "volume": 1000000},
+            {"timestamp": "2026-12-07", "open": 1.35, "high": 1.4, "low": 1.35, "close": 1.37, "volume": 5000000},
+        ]
+        lsecl_adj, lsecl_ev = adjust_bars_for_corporate_actions("LSECL", lsecl_bars)
+        self.assertEqual(len(lsecl_ev), 2)
+        self.assertAlmostEqual(lsecl_adj[0]["close"], round(9.68 / 10.0, 2), places=2)
+        self.assertAlmostEqual(lsecl_adj[2]["close"], round(7.01 / 5.0, 2), places=2)
+        self.assertEqual(lsecl_adj[3]["close"], 1.37)
+
+        # 4. META 355% bonus, CWHC 300% rights, and MUGHAL cumulative rights + bonus
+        meta_bars = [
+            {"timestamp": "2022-09-15", "open": 120.0, "high": 124.0, "low": 119.0, "close": 123.06, "volume": 100000},
+            {"timestamp": "2022-09-16", "open": 25.0, "high": 26.0, "low": 24.5, "close": 25.03, "volume": 400000},
+        ]
+        meta_adj, _ = adjust_bars_for_corporate_actions("META", meta_bars)
+        self.assertAlmostEqual(meta_adj[0]["close"], round(123.06 / 4.55, 2), places=2)
+
+        cwhc_bars = [
+            {"timestamp": "2026-08-18", "open": 64.0, "high": 65.0, "low": 63.0, "close": 63.50, "volume": 2000000},
+            {"timestamp": "2026-08-19", "open": 25.0, "high": 25.72, "low": 25.0, "close": 25.72, "volume": 21000},
+        ]
+        cwhc_adj, _ = adjust_bars_for_corporate_actions("CWHC", cwhc_bars)
+        self.assertAlmostEqual(cwhc_adj[0]["close"], round(63.50 / 2.716578, 2), places=2)
+
+        mughal_bars = [
+            {"timestamp": "2017-04-03", "open": 98.0, "high": 100.0, "low": 97.0, "close": 99.0, "volume": 500000},
+            {"timestamp": "2017-04-04", "open": 53.0, "high": 54.0, "low": 52.0, "close": 53.0, "volume": 900000},
+            {"timestamp": "2021-10-15", "open": 99.0, "high": 100.0, "low": 98.0, "close": 99.5, "volume": 400000},
+            {"timestamp": "2021-10-18", "open": 82.0, "high": 83.0, "low": 81.0, "close": 81.9, "volume": 600000},
+        ]
+        mughal_adj, mughal_ev = adjust_bars_for_corporate_actions("MUGHAL", mughal_bars)
+        self.assertEqual(len(mughal_ev), 2)
+        self.assertAlmostEqual(mughal_adj[0]["close"], round(99.0 / (1.867028 * 1.15), 2), places=2)
+        self.assertAlmostEqual(mughal_adj[2]["close"], round(99.5 / 1.15, 2), places=2)
+
+        # 5. BILF isolated 1-bar corrupt typo (0.333x <= 0.35 with full rebound) omitted, 0.40x kept
+        bilf_filtered, bilf_omitted = filter_isolated_typo_outliers([
+            {"timestamp": "2001-03-30", "close": 2.25},
+            {"timestamp": "2001-04-03", "close": 0.75},
+            {"timestamp": "2001-04-04", "close": 2.25},
+        ])
+        self.assertEqual(bilf_omitted, 1)
+        self.assertEqual([b["timestamp"] for b in bilf_filtered], ["2001-03-30", "2001-04-04"])
+
+        _, normal_omitted = filter_isolated_typo_outliers([
+            {"timestamp": "2002-03-28", "close": 2.50},
+            {"timestamp": "2002-03-29", "close": 1.00},
+            {"timestamp": "2002-04-01", "close": 2.50},
+        ])
+        self.assertEqual(normal_omitted, 0)
+
+        # 6. BLUEX 10:1, LSEVL 2:1+5:1, HASCOL 2019 rights, and 0.70 < factor < 1.0 directional guard
+        bluex_adj, _ = adjust_bars_for_corporate_actions("BLUEX", [
+            {"timestamp": "2026-02-20", "open": 62.0, "high": 63.0, "low": 61.5, "close": 62.06, "volume": 5713},
+            {"timestamp": "2026-02-23", "open": 6.2, "high": 6.3, "low": 5.7, "close": 5.79, "volume": 323157},
+        ])
+        self.assertAlmostEqual(bluex_adj[0]["close"], 6.21, places=2)
+
+        lsevl_adj, lsevl_ev = adjust_bars_for_corporate_actions("LSEVL", [
+            {"timestamp": "2025-08-29", "open": 15.0, "high": 15.1, "low": 14.9, "close": 15.00, "volume": 100000},
+            {"timestamp": "2025-09-01", "open": 7.5, "high": 7.7, "low": 7.4, "close": 7.67, "volume": 340000},
+            {"timestamp": "2026-12-11", "open": 12.7, "high": 12.8, "low": 12.6, "close": 12.72, "volume": 385829},
+            {"timestamp": "2026-12-14", "open": 2.55, "high": 2.6, "low": 2.5, "close": 2.55, "volume": 890766},
+        ])
+        self.assertEqual(len(lsevl_ev), 2)
+        self.assertAlmostEqual(lsevl_adj[0]["close"], 1.50, places=2)
+        self.assertAlmostEqual(lsevl_adj[2]["close"], round(12.72 / 5.0, 2), places=2)
+
+        hascol_adj, hascol_ev = adjust_bars_for_corporate_actions("HASCOL", [
+            {"timestamp": "2019-11-18", "open": 52.0, "high": 52.5, "low": 51.5, "close": 52.08, "volume": 2321500},
+            {"timestamp": "2019-11-19", "open": 19.0, "high": 19.5, "low": 18.8, "close": 19.42, "volume": 11000},
+        ])
+        self.assertEqual(len(hascol_ev), 1)
+        self.assertAlmostEqual(hascol_adj[0]["close"], round(52.08 / 2.832528, 2), places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
