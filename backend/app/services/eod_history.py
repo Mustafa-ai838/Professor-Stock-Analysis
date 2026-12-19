@@ -891,8 +891,9 @@ def seed_eod_json_into_db(
     *,
     eod_doc: dict[str, Any] | None = None,
     max_seconds: float | None = None,
+    seed_full_history: bool = False,
 ) -> dict[str, Any]:
-    """Idempotently populate SectorDailyClose from sector_history_eod.json (never truncates existing DB history)."""
+    """Idempotently populate SectorDailyClose (KSE100 + recent tail) from sector_history_eod.json."""
     start_mono = time.monotonic()
     doc = eod_doc if eod_doc is not None else _load_eod_json()
     stock_entries = doc.get("stocks") or {}
@@ -900,13 +901,43 @@ def seed_eod_json_into_db(
     if not stock_entries and not kse_bars:
         return {"seeded_rows": 0, "complete": True}
 
-    existing_count = int(db.scalar(select(func.count(SectorDailyClose.id))) or 0)
-    earliest_db = db.scalar(select(func.min(SectorDailyClose.trade_date)))
+    json_last_date = str(doc.get("last_date") or "")[:10]
+    recent_cutoff = ""
+    if not seed_full_history and json_last_date:
+        try:
+            recent_cutoff = (datetime.strptime(json_last_date, "%Y-%m-%d") - timedelta(days=60)).strftime("%Y-%m-%d")
+        except ValueError:
+            recent_cutoff = ""
+
     kse_count = int(
         db.scalar(select(func.count(SectorDailyClose.id)).where(SectorDailyClose.symbol == KSE100_SYMBOL)) or 0
     )
-    if existing_count > 600_000 and earliest_db and earliest_db <= "2017-01-05" and kse_count >= max(1, len(kse_bars) - 10):
-        return {"seeded_rows": 0, "complete": True}
+    kse_ok = not kse_bars or kse_count >= max(1, len(kse_bars) - 10)
+    if seed_full_history:
+        existing_count = int(db.scalar(select(func.count(SectorDailyClose.id))) or 0)
+        earliest_db = db.scalar(select(func.min(SectorDailyClose.trade_date)))
+        if existing_count > 600_000 and earliest_db and earliest_db <= "2017-01-05" and kse_ok:
+            return {"seeded_rows": 0, "complete": True}
+    else:
+        max_stock_date = db.scalar(
+            select(func.max(SectorDailyClose.trade_date)).where(SectorDailyClose.symbol != KSE100_SYMBOL)
+        )
+        recent_stmt = select(func.count(SectorDailyClose.id)).where(SectorDailyClose.symbol != KSE100_SYMBOL)
+        if recent_cutoff:
+            recent_stmt = recent_stmt.where(SectorDailyClose.trade_date >= recent_cutoff)
+        recent_stock_count = int(db.scalar(recent_stmt) or 0)
+        recent_json_bars = sum(
+            1
+            for info in stock_entries.values()
+            for b in (info.get("bars") or [])
+            if not recent_cutoff or str(b[0])[:10] >= recent_cutoff
+        )
+        min_recent_expected = max(1, int(recent_json_bars * 0.85)) if recent_json_bars else 0
+        if kse_ok and (
+            not recent_json_bars
+            or (max_stock_date and json_last_date and str(max_stock_date)[:10] >= json_last_date and recent_stock_count >= min_recent_expected)
+        ):
+            return {"seeded_rows": 0, "complete": True}
 
     now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
     seeded_rows = 0
@@ -942,34 +973,34 @@ def seed_eod_json_into_db(
         if k_rows:
             db.commit()
 
-    # Fast check: which years still need baseline seeding for stocks
+    # Fast check: seed only recent baseline tail (60d) unless seed_full_history=True
+    cnt_stmt = select(SectorDailyClose.symbol, func.count(SectorDailyClose.id)).where(
+        SectorDailyClose.symbol != KSE100_SYMBOL
+    )
+    if recent_cutoff:
+        cnt_stmt = cnt_stmt.where(SectorDailyClose.trade_date >= recent_cutoff)
     stock_counts_by_sym: dict[str, int] = {
         sym: int(cnt)
-        for sym, cnt in db.execute(
-            select(SectorDailyClose.symbol, func.count(SectorDailyClose.id))
-            .where(SectorDailyClose.symbol != KSE100_SYMBOL)
-            .group_by(SectorDailyClose.symbol)
-        ).all()
+        for sym, cnt in db.execute(cnt_stmt.group_by(SectorDailyClose.symbol)).all()
     }
 
     batch: list[dict[str, Any]] = []
     timed_out = False
-    # Seed missing symbols starting from most recent bars if a tight time budget applies
-    pending_symbols = [
-        (sym, info)
-        for sym, info in stock_entries.items()
-        if stock_counts_by_sym.get(sym, 0) < max(1, len(info.get("bars") or []) - 2)
-    ]
-
-    for sym, info in pending_symbols:
+    pending_symbols: list[tuple[str, list[Any]]] = []
+    for sym, info in stock_entries.items():
         bars = info.get("bars") or []
-        if not bars:
-            continue
+        if recent_cutoff:
+            bars = [b for b in bars if str(b[0])[:10] >= recent_cutoff]
+        if bars and stock_counts_by_sym.get(sym, 0) < max(1, len(bars) - 2):
+            pending_symbols.append((sym, bars))
+
+    for sym, bars in pending_symbols:
         existing_dates = set()
         if stock_counts_by_sym.get(sym, 0) > 0:
-            existing_dates = set(
-                db.scalars(select(SectorDailyClose.trade_date).where(SectorDailyClose.symbol == sym)).all()
-            )
+            ex_stmt = select(SectorDailyClose.trade_date).where(SectorDailyClose.symbol == sym)
+            if recent_cutoff:
+                ex_stmt = ex_stmt.where(SectorDailyClose.trade_date >= recent_cutoff)
+            existing_dates = set(db.scalars(ex_stmt).all())
         for dt_raw, cl_raw in reversed(bars):
             dt_str = str(dt_raw)[:10]
             cl_f = float(cl_raw)
@@ -988,7 +1019,7 @@ def seed_eod_json_into_db(
                     "updated_at": now_dt,
                 }
             )
-            if len(batch) >= 5000:
+            if len(batch) >= 2000:
                 _insert_ignore_chunk(db, batch)
                 db.commit()
                 seeded_rows += len(batch)
@@ -1226,20 +1257,37 @@ def run_eod_catchup(
                     if sbar[5] > today_sdc_vol[sym]:
                         fetched_bars[sym] = [sbar]
 
+        latest_dt_obj = None
+        try:
+            latest_dt_obj = datetime.strptime(latest_trading_dt, "%Y-%m-%d").date()
+        except ValueError:
+            latest_dt_obj = None
+
         if stale_symbols:
             for sym in stale_symbols:
                 bar = post_close_summary.get(sym) if latest_trading_dt == max_closed_date and not market_is_open else None
+                snap_bar = quotes_snap.get(sym)
                 if bar is None or bar[0] < latest_trading_dt:
-                    snap_bar = quotes_snap.get(sym)
                     if snap_bar is not None and snap_bar[0] >= latest_trading_dt:
                         bar = snap_bar
                 if snap_covers_all_dates and bar is not None and bar[0] >= latest_trading_dt:
                     fetched_bars[sym] = [bar]
                 else:
+                    cur_last = stock_last_dates.get(sym) or ""
+                    # Skip symbols already confirmed inactive in /v1/quotes or long-dormant (>45d) with no quote activity
+                    if cur_last and snap_bar is not None and snap_bar[0] <= cur_last:
+                        continue
+                    if cur_last and latest_dt_obj is not None and sym not in quotes_snap and sym not in post_close_summary:
+                        try:
+                            gap_d = (latest_dt_obj - datetime.strptime(cur_last, "%Y-%m-%d").date()).days
+                            if gap_d > 45:
+                                continue
+                        except ValueError:
+                            pass
                     still_stale.append(sym)
         if still_stale:
             def fetch_sym_catchup(sym: str) -> tuple[str, list[tuple[str, float, float, float, float, int]], str | None]:
-                if time_budget_seconds and (time.monotonic() - started_mono) > (time_budget_seconds - 2.0):
+                if time_budget_seconds and (time.monotonic() - started_mono) > max(1.0, time_budget_seconds - 2.0):
                     return sym, [], "time_budget_paused"
                 cur_last = stock_last_dates.get(sym) or ""
                 if cur_last:
@@ -1253,7 +1301,11 @@ def run_eod_catchup(
                         b for b in bars
                         if b[0] <= max_closed_date and not is_weekend_date(b[0]) and (not cur_last or b[0] > cur_last)
                     ]
-                    if not filtered and cur_last < max_closed_date:
+                    if (
+                        not filtered
+                        and cur_last < max_closed_date
+                        and (not time_budget_seconds or (time.monotonic() - started_mono) <= max(1.0, time_budget_seconds - 3.5))
+                    ):
                         start_fallback = max(cur_last, (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=90)).strftime("%Y-%m-%d")) if cur_last else (datetime.strptime(max_closed_date, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
                         alt = fetch_psxdata_daily(client, sym, start_fallback, max_closed_date)
                         filtered = [
@@ -1308,7 +1360,10 @@ def run_eod_catchup(
             if behind_syms:
                 for sdc in db.scalars(
                     select(SectorDailyClose)
-                    .where(SectorDailyClose.symbol.in_(behind_syms))
+                    .where(
+                        SectorDailyClose.symbol.in_(behind_syms),
+                        SectorDailyClose.source.in_(["PSX_LENS", "psxdata"]),
+                    )
                     .order_by(SectorDailyClose.symbol.asc(), SectorDailyClose.trade_date.asc())
                 ).all():
                     hp_last = hp_last_by_sym.get(sdc.symbol, "")

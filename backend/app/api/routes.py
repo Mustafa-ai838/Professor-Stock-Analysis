@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -3537,6 +3538,7 @@ def cron_daily_update(
             "errors": [],
         }
 
+    cron_started = time.monotonic()
     errors: list[str] = []
     stocks_updated = 0
     latest_as_of: str | None = None
@@ -3550,20 +3552,6 @@ def cron_daily_update(
         "split_events": [],
         "errors": [],
     }
-
-    try:
-        catchup_res = run_eod_catchup(
-            db,
-            include_seed_if_empty=True,
-            time_budget_seconds=18.0,
-            sync_legacy_stocks=True,
-        )
-        if catchup_res.get("errors"):
-            errors.extend(catchup_res["errors"])
-            logger.error("Daily EOD catch-up reported errors: %s", "; ".join(catchup_res["errors"])[:450])
-    except Exception as err:
-        logger.exception("Daily EOD catch-up failed unexpectedly: %s", type(err).__name__)
-        errors.append(f"eod_catchup: {type(err).__name__}: {err}")
 
     try:
         overview_payload = provider.market_overview()
@@ -3632,6 +3620,20 @@ def cron_daily_update(
         logger.error("Cron bundle overlay snapshot failed: %s", err)
         errors.append(f"bundle: {err}")
 
+    try:
+        catchup_res = run_eod_catchup(
+            db,
+            include_seed_if_empty=True,
+            time_budget_seconds=7.0,
+            sync_legacy_stocks=True,
+        )
+        if catchup_res.get("errors"):
+            errors.extend(catchup_res["errors"])
+            logger.error("Daily EOD catch-up reported errors: %s", "; ".join(catchup_res["errors"])[:450])
+    except Exception as err:
+        logger.exception("Daily EOD catch-up failed unexpectedly: %s", type(err).__name__)
+        errors.append(f"eod_catchup: {type(err).__name__}: {err}")
+
     if isinstance(bundle, dict) and isinstance(bundle.get("stocks"), list):
         try:
             db_recent = None
@@ -3658,7 +3660,16 @@ def cron_daily_update(
                     db_recent = tmp_recent
             except Exception:
                 db_recent = None
-            get_timeframe_metrics_map(bundle["stocks"], blocking=True, db_recent=db_recent)
+            remaining_budget = 23.0 - (time.monotonic() - cron_started)
+            if remaining_budget >= 4.0:
+                get_timeframe_metrics_map(
+                    bundle["stocks"],
+                    blocking=True,
+                    db_recent=db_recent,
+                    max_fetch_seconds=min(6.0, remaining_budget - 2.0),
+                )
+            else:
+                get_timeframe_metrics_map(bundle["stocks"], blocking=False, db_recent=db_recent)
             raw_snap = export_raw_tf_snapshot()
             saved_tf_raw = load_market_snapshot(db, SNAPSHOT_SCREENER_RAW)
             saved_count = len((saved_tf_raw or {}).get("raw") or {})

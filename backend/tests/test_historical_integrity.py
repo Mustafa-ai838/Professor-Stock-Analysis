@@ -866,6 +866,85 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
                 db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"])).delete(synchronize_session=False)
                 db.commit()
 
+    def test_seed_eod_json_seeds_recent_tail_and_short_circuits_without_600k_threshold(self):
+        from app.services.eod_history import seed_eod_json_into_db
+
+        eod_doc = {
+            "last_date": "2026-12-01",
+            "kse100": {"bars": [["2016-12-05", 42300.0], ["2026-12-01", 165000.0]]},
+            "stocks": {
+                "MCB": {"bars": [["2016-12-05", 200.0], ["2026-06-01", 310.0], ["2026-11-15", 370.0], ["2026-12-01", 380.0]]},
+                "FFC": {"bars": [["2018-01-05", 90.0], ["2026-11-20", 560.0], ["2026-12-01", 570.0]]},
+            },
+        }
+        try:
+            with SessionLocal() as db:
+                db.query(SectorDailyClose).delete(synchronize_session=False)
+                db.commit()
+
+                first = seed_eod_json_into_db(db, eod_doc=eod_doc)
+                self.assertEqual(first["seeded_rows"], 6)
+                self.assertTrue(first["complete"])
+
+                rows = db.scalars(select(SectorDailyClose).order_by(SectorDailyClose.symbol, SectorDailyClose.trade_date)).all()
+                mcb_dates = [r.trade_date for r in rows if r.symbol == "MCB"]
+                kse_dates = [r.trade_date for r in rows if r.symbol == "KSE100"]
+                # KSE100 keeps full history, while stocks only seed recent 60d tail (2016/2018 redundant rows skipped)
+                self.assertEqual(kse_dates, ["2016-12-05", "2026-12-01"])
+                self.assertEqual(mcb_dates, ["2026-11-15", "2026-12-01"])
+
+                # Second call must short-circuit immediately with 0 inserts despite << 600,000 rows
+                second = seed_eod_json_into_db(db, eod_doc=eod_doc)
+                self.assertEqual(second["seeded_rows"], 0)
+                self.assertTrue(second["complete"])
+        finally:
+            with SessionLocal() as db:
+                db.query(SectorDailyClose).delete(synchronize_session=False)
+                db.commit()
+
+    def test_eod_catchup_skips_dormant_and_unchanged_quote_symbols(self):
+        from app.services.eod_history import run_eod_catchup
+
+        try:
+            with SessionLocal() as db:
+                for sym, sec in (("CECL", "Glass & Ceramics"), ("HIRAT", "Textile"), ("LUCK", "Cement")):
+                    st = self._ensure_stock(db, sym, sec)
+                    db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == st.id).delete(synchronize_session=False)
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["CECL", "HIRAT", "LUCK", "KSE100"])).delete(synchronize_session=False)
+                db.add_all([
+                    SectorDailyClose(symbol="KSE100", trade_date="2026-12-09", open=171600.0, high=172200.0, low=171400.0, close=171934.69, volume=0, source="PSX_DATA"),
+                    SectorDailyClose(symbol="CECL", trade_date="2019-02-12", open=12.0, high=12.5, low=11.8, close=12.2, volume=1000, source="kaggle"),
+                    SectorDailyClose(symbol="HIRAT", trade_date="2026-11-19", open=4.1, high=4.3, low=4.0, close=4.2, volume=5000, source="PSX_DATA"),
+                    SectorDailyClose(symbol="LUCK", trade_date="2026-12-09", open=415.0, high=420.0, low=412.0, close=418.0, volume=80000, source="PSX_LENS"),
+                ])
+                db.commit()
+
+                daily_calls: list[str] = []
+
+                def fake_daily(_client, sym, **_kwargs):
+                    daily_calls.append(sym)
+                    if sym == "LUCK":
+                        return [("2026-12-10", 418.0, 425.0, 417.0, 422.5, 95000)]
+                    return []
+
+                with patch("app.services.eod_history.tracked_sector_stock_map", return_value={"CECL": "Glass & Ceramics", "HIRAT": "Textile", "LUCK": "Cement"}), \
+                     patch("app.services.eod_history.fetch_psxlens_market_status", return_value={"is_open": False}), \
+                     patch("app.services.eod_history.compute_max_closed_session_date", return_value=("2026-12-10", False, "after_market_close")), \
+                     patch("app.services.eod_history.fetch_kse100_history", return_value={"ohlcv": [("2026-12-09", 171600.0, 172200.0, 171400.0, 171934.69, 0), ("2026-12-10", 170560.77, 170560.77, 170560.77, 170560.77, 0)]}), \
+                     patch("app.services.eod_history._fetch_post_close_psx_summary", return_value=({}, None)), \
+                     patch("app.services.eod_history.fetch_psxlens_quotes_snapshot", return_value={"HIRAT": ("2026-11-19", 4.1, 4.3, 4.0, 4.2, 5000)}), \
+                     patch("app.services.eod_history.fetch_psxlens_daily", side_effect=fake_daily), \
+                     patch("app.services.eod_history.fetch_psxdata_daily", return_value=[]):
+                    run_eod_catchup(db, include_seed_if_empty=False, client=object())
+
+                self.assertIn("LUCK", daily_calls)
+                self.assertNotIn("CECL", daily_calls)
+                self.assertNotIn("HIRAT", daily_calls)
+        finally:
+            with SessionLocal() as db:
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["CECL", "HIRAT", "LUCK", "KSE100"])).delete(synchronize_session=False)
+                db.commit()
+
 
 if __name__ == "__main__":
     unittest.main()

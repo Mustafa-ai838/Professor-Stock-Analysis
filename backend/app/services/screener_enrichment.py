@@ -484,6 +484,7 @@ def get_timeframe_metrics_map(
     stocks: list[dict[str, Any]],
     blocking: bool = True,
     db_recent: dict[str, list[tuple[str, float, int]]] | None = None,
+    max_fetch_seconds: float = 10.0,
 ) -> dict[str, dict[str, Any]]:
     """Return live timeframe metrics per symbol using multi-year baseline, DB closes, and fast tail catch-up."""
     global _memory_tf_cache
@@ -611,8 +612,9 @@ def get_timeframe_metrics_map(
             fetch_groups.append((need_short_fetch, tail_limit))
 
         if fetch_groups:
+            fetch_deadline = max(1.0, min(10.0, float(max_fetch_seconds)))
             try:
-                with _client(timeout_sec=8.0, max_conn=12) as client:
+                with _client(timeout_sec=min(8.0, fetch_deadline), max_conn=12) as client:
                     def fetch_chunk(chunk: list[str], lim: int) -> dict[str, Any]:
                         for attempt in range(2):
                             try:
@@ -635,7 +637,7 @@ def get_timeframe_metrics_map(
                         for i in range(0, len(sym_grp), 25)
                     ]
                     try:
-                        for fut in as_completed(futures, timeout=10.0):
+                        for fut in as_completed(futures, timeout=fetch_deadline):
                             payload = fut.result()
                             data_map = payload.get("data") if isinstance(payload, dict) else None
                             if not isinstance(data_map, dict):
