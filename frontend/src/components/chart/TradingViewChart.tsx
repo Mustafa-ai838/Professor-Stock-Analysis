@@ -170,13 +170,11 @@ function applyInitialVisibleRange(
       from: barCount - visibleCount - 0.5,
       to: barCount + (desktop ? 3.5 : 2.5),
     });
-  } else if (barCount < 25) {
-    chart.timeScale().setVisibleLogicalRange({
-      from: barCount - 30,
-      to: barCount + (desktop ? 3 : 5),
-    });
   } else {
-    chart.timeScale().fitContent();
+    chart.timeScale().setVisibleLogicalRange({
+      from: -0.5,
+      to: barCount + (desktop ? 2.5 : 1.5),
+    });
   }
 }
 

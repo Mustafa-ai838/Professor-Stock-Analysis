@@ -1,0 +1,38 @@
+name: Intraday PSX Tick Collector (1H/4H)
+
+on:
+  schedule:
+    # Mon-Fri 04:00-11:55 UTC (= 09:00-16:55 PKT, covers PSX Mon-Thu 09:30-15:30 & Fri 09:30-16:30)
+    - cron: "*/5 4-11 * * 1-5"
+  workflow_dispatch:
+
+concurrency:
+  group: intraday-psx-collect
+  cancel-in-progress: false
+
+jobs:
+  collect-ticks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      LIVE_SITE_URL: ${{ vars.LIVE_SITE_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Capture live PSX snapshots via /api/cron/intraday
+        run: |
+          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis-six.vercel.app}"
+          for cycle in 1 2 3 4; do
+            if [ -n "$CRON_SECRET" ]; then
+              BODY=$(curl -fsS --max-time 25 --retry 2 --retry-delay 3 -H "Authorization: Bearer ${CRON_SECRET}" "${BASE_URL}/api/cron/intraday")
+            else
+              BODY=$(curl -fsS --max-time 25 --retry 2 --retry-delay 3 "${BASE_URL}/api/cron/intraday")
+            fi
+            echo "Cycle ${cycle}: ${BODY}"
+            if echo "$BODY" | grep -q '"reason":"market_closed"'; then
+              echo "PSX market closed; ending remaining cycles early."
+              break
+            fi
+            if [ "$cycle" -lt 4 ]; then
+              sleep 58
+            fi
+          done

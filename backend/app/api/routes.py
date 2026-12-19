@@ -56,6 +56,7 @@ from ..services import (
     verify_password,
 )
 from ..services.intraday_collector import (
+    _parse_iso_utc,
     build_intraday_candles,
     build_intraday_candles_with_meta,
     collect_once_if_due,
@@ -67,6 +68,7 @@ from ..services.config import market_data_config
 from ..services.market_state import (
     JOB_DAILY_UPDATE,
     JOB_DB_KEEPALIVE,
+    JOB_INTRADAY_COLLECT,
     JOB_LIVE_PRICE,
     SNAPSHOT_OVERVIEW,
     SNAPSHOT_QUOTES,
@@ -392,6 +394,7 @@ def health(response: Response, db: Session = Depends(get_db)):
     last_daily = job_statuses.get(JOB_DAILY_UPDATE, {})
     last_price = job_statuses.get(JOB_LIVE_PRICE, {})
     last_keepalive = job_statuses.get(JOB_DB_KEEPALIVE, {})
+    last_intraday = job_statuses.get(JOB_INTRADAY_COLLECT, {})
     history_last_date = get_db_history_last_date(db) if db_ok else None
     last_success_time = last_daily.get("last_success_at")
     last_daily_status = last_daily.get("status")
@@ -441,6 +444,9 @@ def health(response: Response, db: Session = Depends(get_db)):
                 "last_daily_status": last_daily_status,
                 "last_daily_error": last_daily_error,
                 "last_db_keepalive": last_keepalive.get("last_success_at"),
+                "last_intraday_collect": last_intraday.get("last_success_at") or last_intraday.get("last_run_at"),
+                "last_intraday_status": last_intraday.get("status"),
+                "last_intraday_detail": last_intraday.get("detail"),
                 "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
                 "storage_backend": storage_backend_label(),
                 "storage_persistent": not is_ephemeral_storage(),
@@ -480,6 +486,9 @@ def health(response: Response, db: Session = Depends(get_db)):
                 "last_daily_status": last_daily_status,
                 "last_daily_error": last_daily_error,
                 "last_db_keepalive": last_keepalive.get("last_success_at"),
+                "last_intraday_collect": last_intraday.get("last_success_at") or last_intraday.get("last_run_at"),
+                "last_intraday_status": last_intraday.get("status"),
+                "last_intraday_detail": last_intraday.get("detail"),
                 "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
                 "storage_backend": storage_backend_label(),
                 "storage_persistent": not is_ephemeral_storage(),
@@ -507,6 +516,9 @@ def health(response: Response, db: Session = Depends(get_db)):
         "last_daily_status": last_daily_status,
         "last_daily_error": last_daily_error,
         "last_db_keepalive": last_keepalive.get("last_success_at"),
+        "last_intraday_collect": last_intraday.get("last_success_at") or last_intraday.get("last_run_at"),
+        "last_intraday_status": last_intraday.get("status"),
+        "last_intraday_detail": last_intraday.get("detail"),
         "frontend_poll_interval_seconds": market_data_config.frontend_poll_interval,
         "storage_backend": storage_backend_label(),
         "storage_persistent": not is_ephemeral_storage(),
@@ -719,7 +731,17 @@ def batch_quotes(
                 ]
                 if live_items:
                     try:
-                        record_ticks_from_quotes(db, live_items)
+                        source_dt = _parse_iso_utc(payload.get("last_updated"))
+                        inserted_ticks = record_ticks_from_quotes(db, live_items, recorded_at=source_dt)
+                        if inserted_ticks > 0:
+                            record_job_status(
+                                db,
+                                JOB_INTRADAY_COLLECT,
+                                status="ok",
+                                success=True,
+                                as_of=payload.get("last_updated"),
+                                detail=f"Captured {inserted_ticks} PSX intraday ticks",
+                            )
                     except Exception:
                         pass
             return payload
@@ -1264,6 +1286,12 @@ def stock_history(
                         "dropped_off_session": intra_meta.get("dropped_off_session"),
                         "days_covered": intra_meta.get("days_covered"),
                         "sparse_days": intra_meta.get("sparse_days"),
+                        "complete_candles": intra_meta.get("complete_candles"),
+                        "single_tick_candles": intra_meta.get("single_tick_candles"),
+                        "flat_ohlc_candles": intra_meta.get("flat_ohlc_candles"),
+                        "expected_session_buckets": intra_meta.get("expected_session_buckets"),
+                        "missing_session_buckets": intra_meta.get("missing_session_buckets"),
+                        "coverage_pct": intra_meta.get("coverage_pct"),
                         "partial_coverage": intra_meta.get("partial_coverage"),
                         "earliest_tick": intra_meta.get("earliest_tick"),
                         "latest_tick": intra_meta.get("latest_tick"),
@@ -3386,15 +3414,42 @@ def cron_intraday_collect(
     _no_store(response)
     _require_cron_auth("/api/cron/intraday", authorization, x_cron_secret, secret)
     if not market_data_config.is_market_open_now():
+        record_job_status(
+            db,
+            JOB_INTRADAY_COLLECT,
+            status="skipped",
+            success=False,
+            detail="Skipped: PSX market closed",
+        )
         return {"status": "skipped", "reason": "market_closed", "ticks_inserted": 0}
     if not _uses_psx_lens():
+        record_job_status(
+            db,
+            JOB_INTRADAY_COLLECT,
+            status="skipped",
+            success=False,
+            detail="Skipped: non-live data provider configured",
+        )
         return {"status": "skipped", "reason": "non_live_provider", "ticks_inserted": 0}
     payload = provider.batch_quotes(None)
     live_items = [
         item for item in payload.get("items", [])
         if isinstance(item, dict) and item.get("freshness_status") == "LIVE"
     ]
-    inserted = record_ticks_from_quotes(db, live_items) if live_items else 0
+    source_dt = _parse_iso_utc(payload.get("last_updated"))
+    inserted = (
+        record_ticks_from_quotes(db, live_items, recorded_at=source_dt, min_interval_seconds=45)
+        if live_items
+        else 0
+    )
+    record_job_status(
+        db,
+        JOB_INTRADAY_COLLECT,
+        status="ok",
+        success=True,
+        as_of=payload.get("last_updated"),
+        detail=f"Scheduled collect: live_quotes={len(live_items)}, inserted={inserted}",
+    )
     return {
         "status": "ok",
         "live_quotes": len(live_items),

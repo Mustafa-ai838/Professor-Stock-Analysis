@@ -22,6 +22,7 @@ SNAPSHOT_SCREENER_RAW = "screener_tf_raw"
 JOB_LIVE_PRICE = "live_price_update"
 JOB_DAILY_UPDATE = "daily_update"
 JOB_DB_KEEPALIVE = "db_keepalive"
+JOB_INTRADAY_COLLECT = "intraday_collect"
 
 _MEMORY_LOCK = threading.RLock()
 _MEMORY_SNAPSHOTS: dict[str, dict[str, Any]] = {}

@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Trigger live Vercel daily cron & DB keep-alive
         run: |
-          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis.vercel.app}"
+          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis-six.vercel.app}"
           if [ -n "$CRON_SECRET" ]; then
             curl -fsS --retry 3 --retry-delay 5 -H "Authorization: Bearer ${CRON_SECRET}" "${BASE_URL}/api/cron/daily" | tee cron-result.json
           else
@@ -24,5 +24,5 @@ jobs:
 
       - name: Verify /api/health
         run: |
-          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis.vercel.app}"
+          BASE_URL="${LIVE_SITE_URL:-https://professor-stock-analysis-six.vercel.app}"
           curl -fsS --retry 3 --retry-delay 5 "${BASE_URL}/api/health" | tee health-result.json

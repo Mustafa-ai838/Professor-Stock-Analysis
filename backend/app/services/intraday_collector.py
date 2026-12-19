@@ -146,6 +146,39 @@ def get_psx_session_bucket(
     return None
 
 
+def get_expected_day_buckets(
+    day_str: str,
+    timeframe: str,
+    *,
+    holidays: set[str] | None = None,
+    cutoff_pkt: datetime | None = None,
+) -> list[datetime]:
+    """Return expected PSX session-anchored 1H or 4H bucket starts (PKT) for a single date."""
+    tf = timeframe.upper()
+    if tf not in {"1H", "4H"}:
+        return []
+    if holidays and day_str in holidays:
+        return []
+    try:
+        day_base = datetime.strptime(day_str, "%Y-%m-%d").replace(tzinfo=_PKT)
+    except ValueError:
+        return []
+    wd = day_base.weekday()
+    if wd >= 5:
+        return []
+    if tf == "1H":
+        starts_min = [570, 630, 690, 750, 810, 870] if wd < 4 else [570, 630, 690, 870, 930]
+    else:
+        starts_min = [570, 810] if wd < 4 else [570, 870]
+
+    buckets = [day_base + timedelta(minutes=m) for m in starts_min]
+    if cutoff_pkt is not None:
+        cutoff_local = _to_pkt(cutoff_pkt)
+        if cutoff_local.strftime("%Y-%m-%d") == day_str:
+            buckets = [b for b in buckets if b <= cutoff_local]
+    return buckets
+
+
 def _db_seconds_since_last_tick(db: Session, now_utc: datetime) -> float:
     latest = db.scalar(select(func.max(IntradayTick.recorded_at)))
     if latest is None:
@@ -159,26 +192,29 @@ def record_ticks_from_quotes(
     quotes: dict[str, dict] | list[dict],
     recorded_at: datetime | None = None,
     bypass_rate_limit: bool = False,
+    min_interval_seconds: int = COLLECT_INTERVAL_SECONDS,
 ) -> int:
-    """Persist live price + cumulative volume ticks during PSX session hours (<= once per 60s)."""
+    """Persist live price + cumulative volume ticks during PSX session hours (deduped per symbol/second)."""
     global _last_collect_mono
-    now_utc = _to_utc_naive(recorded_at or _utcnow_naive())
+    now_utc = _to_utc_naive(recorded_at or _utcnow_naive()).replace(microsecond=0)
     now_pkt = _to_pkt(now_utc.replace(tzinfo=timezone.utc))
     today_pkt = now_pkt.strftime("%Y-%m-%d")
+    interval = max(1, int(min_interval_seconds))
 
     if not bypass_rate_limit and get_psx_session_bucket(now_pkt, "1H") is None:
         return 0
 
     with _lock:
         if not bypass_rate_limit:
-            if (time.monotonic() - _last_collect_mono) < COLLECT_INTERVAL_SECONDS:
+            if recorded_at is None and (time.monotonic() - _last_collect_mono) < interval:
                 return 0
-            if _db_seconds_since_last_tick(db, now_utc) < COLLECT_INTERVAL_SECONDS:
-                _last_collect_mono = time.monotonic()
+            if _db_seconds_since_last_tick(db, now_utc) < interval:
+                if recorded_at is None:
+                    _last_collect_mono = time.monotonic()
                 return 0
 
         items = quotes.values() if isinstance(quotes, dict) else quotes
-        rows: list[IntradayTick] = []
+        candidates: list[tuple[str, float, int]] = []
         seen: set[str] = set()
         for q in items:
             if not isinstance(q, dict):
@@ -197,15 +233,31 @@ def record_ticks_from_quotes(
             seen.add(sym)
             vol = q.get("volume")
             clean_vol = int(vol) if isinstance(vol, (int, float)) and math.isfinite(float(vol)) and vol >= 0 else 0
-            rows.append(
-                IntradayTick(
-                    symbol=sym,
-                    price=round(float(price), 2),
-                    volume=clean_vol,
-                    recorded_at=now_utc,
+            candidates.append((sym, round(float(price), 2), clean_vol))
+        if not candidates:
+            return 0
+
+        # Guard against concurrent serverless writes or unchanged exchange source_timestamps
+        existing_syms = set(
+            db.scalars(
+                select(IntradayTick.symbol).where(
+                    IntradayTick.recorded_at == now_utc,
+                    IntradayTick.symbol.in_([c[0] for c in candidates]),
                 )
+            ).all()
+        )
+        rows = [
+            IntradayTick(
+                symbol=sym,
+                price=px,
+                volume=clean_vol,
+                recorded_at=now_utc,
             )
+            for sym, px, clean_vol in candidates
+            if sym not in existing_syms
+        ]
         if not rows:
+            _last_collect_mono = time.monotonic()
             return 0
         db.add_all(rows)
         db.commit()
@@ -243,7 +295,9 @@ def collect_once_if_due(db: Session, *, holidays: set[str] | None = None) -> int
         quotes = parsed.get("quotes") or {}
         if not quotes:
             return 0
-        return record_ticks_from_quotes(db, quotes, recorded_at=now_utc)
+        source_dt = _parse_iso_utc(parsed.get("source_timestamp"))
+        rec_dt = _to_utc_naive(source_dt) if source_dt is not None else now_utc
+        return record_ticks_from_quotes(db, quotes, recorded_at=rec_dt)
     except Exception as exc:
         logger.warning("Intraday collector skipped cycle: %s", exc)
         return 0
@@ -427,6 +481,7 @@ def build_intraday_candles_with_meta(
     timeframe: str,
     *,
     holidays: set[str] | None = None,
+    trading_days: set[str] | None = None,
     live_quote: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build verified session-anchored 1H/4H OHLCV candles + honest coverage metadata."""
@@ -440,6 +495,12 @@ def build_intraday_candles_with_meta(
         "dropped_off_session": 0,
         "days_covered": 0,
         "sparse_days": 0,
+        "complete_candles": 0,
+        "single_tick_candles": 0,
+        "flat_ohlc_candles": 0,
+        "expected_session_buckets": 0,
+        "missing_session_buckets": 0,
+        "coverage_pct": 0.0,
         "partial_coverage": False,
         "earliest_tick": None,
         "latest_tick": None,
@@ -522,11 +583,45 @@ def build_intraday_candles_with_meta(
             "volume": period_vol,
         })
 
+    pre_live_count = len(candles)
+    ticks_per_candle = [len(buckets[b]) for b in order]
     if live_quote:
         candles = merge_live_quote_into_intraday_candles(candles, tf, live_quote, holidays=holidays)
+        if len(candles) > pre_live_count:
+            ticks_per_candle.extend([1] * (len(candles) - pre_live_count))
 
     candles, ca_applied = _apply_intraday_corporate_actions(norm_sym, candles)
 
+    single_tick_candles = sum(1 for n in ticks_per_candle if n == 1)
+    complete_candles = sum(1 for n in ticks_per_candle if n >= 2)
+    flat_ohlc_candles = sum(
+        1 for c in candles if c["open"] == c["high"] == c["low"] == c["close"]
+    )
+
+    expected_buckets = 0
+    if candles:
+        first_dt_utc = _parse_iso_utc(candles[0]["timestamp"])
+        last_dt_utc = _parse_iso_utc(candles[-1]["timestamp"])
+        cutoff_pkt = _to_pkt(_parse_iso_utc(latest_tick_pkt) or last_dt_utc or datetime.now(timezone.utc))
+        if first_dt_utc and last_dt_utc:
+            cur_day = _to_pkt(first_dt_utc).date()
+            end_day = cutoff_pkt.date()
+            while cur_day <= end_day:
+                d_str = cur_day.strftime("%Y-%m-%d")
+                if trading_days is None or d_str in trading_days:
+                    expected_buckets += len(
+                        get_expected_day_buckets(
+                            d_str,
+                            tf,
+                            holidays=holidays,
+                            cutoff_pkt=cutoff_pkt if cur_day == end_day else None,
+                        )
+                    )
+                cur_day += timedelta(days=1)
+
+    expected_buckets = max(expected_buckets, len(candles))
+    missing_session_buckets = max(0, expected_buckets - len(candles))
+    coverage_pct = round(100.0 * len(candles) / expected_buckets, 1) if expected_buckets > 0 else 0.0
     sparse_days = sum(1 for c in ticks_per_day.values() if c < 15)
     meta = {
         "intraday_source": "collected_ticks" if candles else "unavailable",
@@ -536,7 +631,13 @@ def build_intraday_candles_with_meta(
         "dropped_off_session": dropped_off_session,
         "days_covered": len(ticks_per_day),
         "sparse_days": sparse_days,
-        "partial_coverage": sparse_days > 0,
+        "complete_candles": complete_candles,
+        "single_tick_candles": single_tick_candles,
+        "flat_ohlc_candles": flat_ohlc_candles,
+        "expected_session_buckets": expected_buckets,
+        "missing_session_buckets": missing_session_buckets,
+        "coverage_pct": coverage_pct,
+        "partial_coverage": (sparse_days > 0) or (single_tick_candles > 0) or (missing_session_buckets > 0),
         "earliest_tick": earliest_tick_pkt,
         "latest_tick": latest_tick_pkt,
         "corporate_actions": ca_applied,

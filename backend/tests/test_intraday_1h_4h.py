@@ -4,7 +4,7 @@ import math
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 
@@ -25,6 +25,7 @@ from app.services.cache import market_data_cache  # noqa: E402
 from app.services.intraday_collector import (  # noqa: E402
     build_intraday_candles,
     build_intraday_candles_with_meta,
+    get_expected_day_buckets,
     get_psx_session_bucket,
     is_intraday_symbol_enabled,
     merge_live_quote_into_intraday_candles,
@@ -280,6 +281,113 @@ class Intraday1H4HTests(unittest.TestCase):
         finally:
             with SessionLocal() as db:
                 db.query(IntradayTick).filter(IntradayTick.symbol.in_(["UBL", "FFC"])).delete(synchronize_session=False)
+                db.commit()
+
+    def test_duplicate_tick_dedup_coverage_meta_and_cron_job_telemetry(self):
+        from app.models import SystemJobStatus
+        from app.services.market_state import JOB_INTRADAY_COLLECT
+
+        try:
+            # 1. Expected bucket counts across Mon-Thu, Friday, holiday, and mid-session cutoff
+            self.assertEqual(len(get_expected_day_buckets("2026-12-10", "1H")), 6)
+            self.assertEqual(len(get_expected_day_buckets("2026-12-10", "4H")), 2)
+            self.assertEqual(len(get_expected_day_buckets("2026-12-11", "1H")), 5)
+            self.assertEqual(len(get_expected_day_buckets("2026-12-11", "4H")), 2)
+            self.assertEqual(len(get_expected_day_buckets("2026-12-10", "1H", holidays={"2026-12-10"})), 0)
+            self.assertEqual(
+                len(get_expected_day_buckets("2026-12-10", "1H", cutoff_pkt=datetime(2026, 12, 10, 11, 0, tzinfo=timezone(timedelta(hours=5))))),
+                2,
+            )
+
+            # 2. Exact timestamp deduplication prevents duplicate inserts from frozen snapshots or concurrent lambdas
+            ts_frozen = datetime(2026, 12, 10, 5, 15, 30, tzinfo=timezone.utc)
+            ts_second = datetime(2026, 12, 10, 5, 18, 0, tzinfo=timezone.utc)
+            ts_afternoon = datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc)  # 14:00 PKT -> 13:30 4H single tick
+            with SessionLocal() as db:
+                self._ensure_stock(db, "MCB")
+                db.query(IntradayTick).filter(IntradayTick.symbol == "MCB").delete()
+                db.commit()
+
+                first_ins = record_ticks_from_quotes(
+                    db,
+                    [{"symbol": "MCB", "price": 391.0, "volume": 10000, "last_traded": "2026-12-10"}],
+                    recorded_at=ts_frozen,
+                    bypass_rate_limit=True,
+                )
+                dup_ins = record_ticks_from_quotes(
+                    db,
+                    [{"symbol": "MCB", "price": 391.0, "volume": 10000, "last_traded": "2026-12-10"}],
+                    recorded_at=ts_frozen,
+                    bypass_rate_limit=True,
+                )
+                second_ins = record_ticks_from_quotes(
+                    db,
+                    [{"symbol": "MCB", "price": 392.5, "volume": 15000, "last_traded": "2026-12-10"}],
+                    recorded_at=ts_second,
+                    bypass_rate_limit=True,
+                )
+                third_ins = record_ticks_from_quotes(
+                    db,
+                    [{"symbol": "MCB", "price": 392.5, "volume": 25000, "last_traded": "2026-12-10"}],
+                    recorded_at=ts_afternoon,
+                    bypass_rate_limit=True,
+                )
+                self.assertEqual((first_ins, dup_ins, second_ins, third_ins), (1, 0, 1, 1))
+
+                bars_4h, meta_4h = build_intraday_candles_with_meta(db, "MCB", "4H")
+                self.assertEqual(len(bars_4h), 2)
+                self.assertEqual(meta_4h["complete_candles"], 1)
+                self.assertEqual(meta_4h["single_tick_candles"], 1)
+                self.assertEqual(meta_4h["flat_ohlc_candles"], 1)
+                self.assertEqual(meta_4h["expected_session_buckets"], 2)
+                self.assertEqual(meta_4h["missing_session_buckets"], 0)
+                self.assertEqual(meta_4h["coverage_pct"], 100.0)
+                self.assertTrue(meta_4h["partial_coverage"])
+
+            # 3. /api/cron/intraday uses PSX source last_updated + records JOB_INTRADAY_COLLECT on /api/health
+            fake_payload = {
+                "items": [
+                    {
+                        "symbol": "MCB",
+                        "price": 395.25,
+                        "volume": 40000,
+                        "last_traded": "2026-12-10",
+                        "freshness_status": "LIVE",
+                    }
+                ],
+                "last_updated": "2026-12-10T14:45:00+05:00",
+            }
+            with patch.dict(os.environ, {"CRON_SECRET": "test-cron-123"}), \
+                 patch.object(routes, "_uses_psx_lens", return_value=True), \
+                 patch.object(type(routes.market_data_config), "is_market_open_now", return_value=True), \
+                 patch.object(routes.provider, "batch_quotes", return_value=fake_payload, create=True):
+                r_cron = self.client.post("/api/cron/intraday", headers={"Authorization": "Bearer test-cron-123"})
+                self.assertEqual(r_cron.status_code, 200)
+                body = r_cron.json()
+                self.assertEqual(body["status"], "ok")
+                self.assertEqual(body["ticks_inserted"], 1)
+                self.assertEqual(body["last_updated"], "2026-12-10T14:45:00+05:00")
+
+                # Re-running cron with unchanged snapshot must insert 0 duplicate ticks
+                r_cron_dup = self.client.post("/api/cron/intraday", headers={"Authorization": "Bearer test-cron-123"})
+                self.assertEqual(r_cron_dup.status_code, 200)
+                self.assertEqual(r_cron_dup.json()["ticks_inserted"], 0)
+
+            r_health = self.client.get("/api/health")
+            self.assertEqual(r_health.status_code, 200)
+            h = r_health.json()
+            self.assertEqual(h["last_intraday_status"], "ok")
+            self.assertIsNotNone(h["last_intraday_collect"])
+
+            with SessionLocal() as db:
+                stored_ts = sorted(
+                    r.recorded_at for r in db.scalars(select(IntradayTick).where(IntradayTick.symbol == "MCB")).all()
+                )
+                self.assertIn(datetime(2026, 12, 10, 9, 45, 0), stored_ts)  # 14:45 PKT -> 09:45 UTC
+        finally:
+            with SessionLocal() as db:
+                db.query(IntradayTick).filter(IntradayTick.symbol == "MCB").delete()
+                db.query(SystemJobStatus).filter(SystemJobStatus.job_key == JOB_INTRADAY_COLLECT).delete()
                 db.commit()
 
 

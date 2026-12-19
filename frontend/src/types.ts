@@ -110,6 +110,12 @@ export interface HistoryDataQuality {
   dropped_off_session?: number;
   days_covered?: number;
   sparse_days?: number;
+  complete_candles?: number;
+  single_tick_candles?: number;
+  flat_ohlc_candles?: number;
+  expected_session_buckets?: number;
+  missing_session_buckets?: number;
+  coverage_pct?: number;
   partial_coverage?: boolean;
   earliest_tick?: string | null;
   latest_tick?: string | null;

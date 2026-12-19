@@ -1811,6 +1811,19 @@ export function Market() {
                   {`Incomplete: ${historyMeta?.data_quality?.missing_recent_sessions?.length} gap`}
                 </span>
               )}
+            {(timeframe === "1H" || timeframe === "4H") &&
+              !listRefreshError &&
+              !isSourceStale &&
+              historyMeta?.data_quality?.partial_coverage &&
+              bars.length > 0 && (
+                <span
+                  className="tv-wl-closed-chip"
+                  style={{ fontSize: "11px", color: "#94a3b8", marginLeft: "6px" }}
+                  title={`${historyMeta.high_low_note || ""} Coverage: ${historyMeta.data_quality.coverage_pct ?? 0}% (${historyMeta.data_quality.complete_candles ?? 0} multi-tick, ${historyMeta.data_quality.single_tick_candles ?? 0} single-snapshot, ${historyMeta.data_quality.missing_session_buckets ?? 0} omitted session buckets). RSI(14) requires 14 bars to warm up.`}
+                >
+                  {`Coverage: ${historyMeta.data_quality.coverage_pct ?? 0}% (${bars.length} bars · ${historyMeta.data_quality.days_covered ?? 0}d)`}
+                </span>
+              )}
             {!listRefreshError && !isSourceStale && !schedule.marketIsOpen && (
               <span
                 className="tv-wl-closed-chip"
