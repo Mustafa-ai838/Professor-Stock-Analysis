@@ -905,6 +905,12 @@ def stock_history(
                 .where(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"]))
                 .order_by(SectorDailyClose.trade_date.asc(), SectorDailyClose.id.asc())
             ).all()
+            hp_rows = db.scalars(
+                select(HistoricalPrice)
+                .join(Stock, HistoricalPrice.stock_id == Stock.id)
+                .where(Stock.symbol.in_(["KSE100", "KSE-100"]))
+                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+            ).all()
 
             daily_by_date: dict[str, dict] = {}
             duplicates_removed = 0
@@ -912,31 +918,47 @@ def stock_history(
             omitted_bars = 0
             reconciled_sessions: list[str] = []
 
-            for sdc in sdc_rows:
-                dt_str = str(sdc.trade_date)[:10]
+            def _merge_kse_db_row(
+                raw_date: Any,
+                raw_open: Any,
+                raw_high: Any,
+                raw_low: Any,
+                raw_close: Any,
+                raw_volume: Any,
+                src: str | None,
+                row_id: int | None,
+            ) -> None:
+                nonlocal weekend_filtered, omitted_bars, duplicates_removed
+                dt_str = str(raw_date)[:10]
                 try:
                     if is_weekend_date(dt_str):
                         weekend_filtered += 1
-                        continue
+                        return
                 except ValueError:
                     omitted_bars += 1
-                    continue
-                norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume or 0)
+                    return
+                norm = normalize_ohlc_values(raw_open, raw_high, raw_low, raw_close, raw_volume or 0)
                 if norm is None:
                     omitted_bars += 1
-                    continue
+                    return
                 op, hi, lo, cl, vol, was_norm = norm
+                src_prio = source_rank(src)
                 rank = (
-                    source_rank(sdc.source),
                     1 if hi > lo else 0,
-                    1 if (sdc.open is not None and sdc.open > 0) else 0,
-                    int(sdc.id or 0),
+                    src_prio,
+                    1 if vol > 0 else 0,
+                    1 if (raw_open is not None and raw_open > 0) else 0,
+                    int(row_id or 0),
                 )
                 existing = daily_by_date.get(dt_str)
                 if existing is not None:
                     duplicates_removed += 1
                     if rank <= existing["_rank"]:
-                        continue
+                        if existing["volume"] <= 0 and vol > 0:
+                            existing["volume"] = vol
+                        return
+                    if vol <= 0 and existing["volume"] > 0:
+                        vol = existing["volume"]
                 daily_by_date[dt_str] = {
                     "timestamp": dt_str,
                     "open": op,
@@ -944,10 +966,33 @@ def stock_history(
                     "low": lo,
                     "close": cl,
                     "volume": vol,
-                    "_priority": rank[0],
+                    "_priority": src_prio,
                     "_rank": rank,
                     "_normalized": was_norm,
                 }
+
+            for sdc in sdc_rows:
+                _merge_kse_db_row(
+                    sdc.trade_date,
+                    sdc.open,
+                    sdc.high,
+                    sdc.low,
+                    sdc.close,
+                    sdc.volume,
+                    sdc.source,
+                    sdc.id,
+                )
+            for hp in hp_rows:
+                _merge_kse_db_row(
+                    hp.timestamp.strftime("%Y-%m-%d") if isinstance(hp.timestamp, datetime) else str(hp.timestamp)[:10],
+                    hp.open,
+                    hp.high,
+                    hp.low,
+                    hp.close,
+                    hp.volume,
+                    hp.source,
+                    hp.id,
+                )
 
             upstream_error: str | None = None
             upstream_cache_status = "MISS"
@@ -996,16 +1041,18 @@ def stock_history(
                             "close": cl,
                             "volume": vol,
                             "_priority": 5,
-                            "_rank": (5, 1 if hi > lo else 0, 1, 0),
+                            "_rank": (1 if hi > lo else 0, 5, 1 if vol > 0 else 0, 1, 0),
                             "_normalized": was_norm,
                         }
                         reconciled_sessions.append(dt_str)
                     elif existing["high"] > existing["low"]:
-                        if dt_str == upstream_last_session or live_quote_freshness == "LIVE":
+                        if dt_str == upstream_last_session:
                             existing["high"] = round(max(existing["high"], hi, cl), 2)
                             existing["low"] = round(min(existing["low"], lo, cl), 2)
                             existing["close"] = cl
                             existing["volume"] = max(existing["volume"], vol)
+                        elif existing["volume"] <= 0 and vol > 0:
+                            existing["volume"] = vol
                     else:
                         if hi > lo or dt_str >= upstream_last_session or cl != existing["close"]:
                             daily_by_date[dt_str] = {
@@ -1014,9 +1061,9 @@ def stock_history(
                                 "high": hi,
                                 "low": lo,
                                 "close": cl,
-                                "volume": vol,
+                                "volume": existing["volume"] if vol <= 0 and existing["volume"] > 0 else vol,
                                 "_priority": 5,
-                                "_rank": (5, 1 if hi > lo else 0, 1, 0),
+                                "_rank": (1 if hi > lo else 0, 5, 1 if vol > 0 else 0, 1, 0),
                                 "_normalized": was_norm,
                             }
 

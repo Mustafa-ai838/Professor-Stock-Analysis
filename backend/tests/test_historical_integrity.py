@@ -714,6 +714,49 @@ class HistoricalIntegrityAndParityTests(unittest.TestCase):
         self.assertEqual(len(hascol_ev), 1)
         self.assertAlmostEqual(hascol_adj[0]["close"], round(52.08 / 2.832528, 2), places=2)
 
+    def test_kse100_historical_price_ohlcv_upgrades_close_only_baseline_and_flat_lens(self):
+        try:
+            with SessionLocal() as db:
+                kse = self._ensure_stock(db, "KSE100", "Market Index")
+                db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == kse.id).delete(synchronize_session=False)
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"])).delete(synchronize_session=False)
+                # 1) Pre-PSXData close-only archival baseline (must remain intact)
+                # 2) Close-only baseline overlapped by PSXData OHLCV in HistoricalPrice (PSXData OHLCV+Vol must win)
+                # 3) Flat PSX_LENS snapshot in SectorDailyClose overlapped by full OHLCV PSXData in HistoricalPrice (PSXData must win)
+                # 4) Full OHLCV PSX_LENS snapshot in SectorDailyClose (PSX_LENS full OHLC must win)
+                db.add_all([
+                    SectorDailyClose(symbol="KSE100", trade_date="2016-12-05", open=42300.0, high=42300.0, low=42300.0, close=42300.0, volume=0, source="sector_eod_baseline"),
+                    SectorDailyClose(symbol="KSE100", trade_date="2026-12-09", open=171934.69, high=171934.69, low=171934.69, close=171934.69, volume=131657603, source="PSX_LENS"),
+                    SectorDailyClose(symbol="KSE100", trade_date="2026-12-17", open=169771.43, high=169976.12, low=167656.83, close=168899.44, volume=128018741, source="PSX_LENS"),
+                    HistoricalPrice(stock_id=kse.id, timestamp=datetime(2026, 12, 8), open=172449.03, high=172928.67, low=171552.85, close=171657.92, volume=160451193, source="psxdata"),
+                    HistoricalPrice(stock_id=kse.id, timestamp=datetime(2026, 12, 9), open=172461.41, high=172461.41, low=171159.31, close=171934.69, volume=131657603, source="psxdata"),
+                    HistoricalPrice(stock_id=kse.id, timestamp=datetime(2026, 12, 17), open=169771.43, high=169976.12, low=167656.83, close=168899.44, volume=128018741, source="psxdata"),
+                ])
+                db.commit()
+
+            self._clear_cache()
+            with patch.object(routes, "_uses_psx_lens", return_value=True), \
+                 patch.object(routes.provider, "history", return_value={"items": [], "last_session": "2026-12-17", "freshness_status": "EOD", "cache_status": "MISS"}), \
+                 patch.object(routes.provider, "_quote", return_value=None, create=True), \
+                 patch.object(routes, "_cached_response", side_effect=lambda k, c, loader: loader()):
+                res_1d = self.client.get("/api/stocks/KSE100/history?range=1D")
+                self.assertEqual(res_1d.status_code, 200)
+                body = res_1d.json()
+                by_dt = {b["timestamp"][:10]: b for b in body["items"]}
+                self.assertEqual(sorted(by_dt), ["2016-12-05", "2026-12-08", "2026-12-09", "2026-12-17"])
+                self.assertEqual((by_dt["2016-12-05"]["open"], by_dt["2016-12-05"]["close"]), (42300.0, 42300.0))
+                self.assertEqual((by_dt["2026-12-08"]["high"], by_dt["2026-12-08"]["low"], by_dt["2026-12-08"]["volume"]), (172928.67, 171552.85, 160451193))
+                # Flat PSX_LENS snapshot on 2026-12-09 must be upgraded by PSXData full OHLCV from HistoricalPrice
+                self.assertEqual((by_dt["2026-12-09"]["open"], by_dt["2026-12-09"]["high"], by_dt["2026-12-09"]["low"]), (172461.41, 172461.41, 171159.31))
+                self.assertEqual(by_dt["2026-12-17"]["high"], 169976.12)
+        finally:
+            with SessionLocal() as db:
+                kse = db.scalar(select(Stock).where(Stock.symbol == "KSE100"))
+                if kse is not None:
+                    db.query(HistoricalPrice).filter(HistoricalPrice.stock_id == kse.id).delete(synchronize_session=False)
+                db.query(SectorDailyClose).filter(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"])).delete(synchronize_session=False)
+                db.commit()
+
 
 if __name__ == "__main__":
     unittest.main()

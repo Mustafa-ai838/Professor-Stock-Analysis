@@ -292,7 +292,7 @@ export function TradingViewChart({
   }, [bars, isIntraday]);
 
   const { cleanBars, chartTimes } = normalizedData;
-  const isCloseOnlyIndex = isKse100Symbol(symbol);
+  const isCloseOnlyIndex = isKse100Symbol(symbol) && !cleanBars.some((b) => b.high > b.low);
   const hasBars = cleanBars.length > 0;
 
   // Compute all indicator series arrays aligned 1:1 with cleanBars
