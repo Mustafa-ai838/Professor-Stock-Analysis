@@ -12,11 +12,18 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
 from ..database.base import utc_now
-from ..database.session import get_db_init_error, is_ephemeral_storage, sanitize_db_error, storage_backend_label
+from ..database.session import (
+    get_db_init_error,
+    is_ephemeral_storage,
+    sanitize_db_error,
+    set_db_init_state,
+    storage_backend_label,
+)
 from ..models import (
     DividendRecord,
     HistoricalPrice,
@@ -90,6 +97,8 @@ from ..services.screener_enrichment import export_raw_tf_snapshot, get_timeframe
 from ..services.eod_history import (
     get_db_history_last_date,
     is_weekend_date,
+    load_readonly_kse100_bars,
+    load_readonly_stock_baseline_bars,
     normalize_ohlc_values,
     reconcile_symbol_history_gap,
     run_eod_catchup,
@@ -130,6 +139,76 @@ DEMO_USER_ID = 1
 DEMO_USER_EMAIL = "guest@demo.invalid"
 provider = get_market_data_provider()
 _KAGGLE_SYMBOLS_CACHE: set[str] | None = None
+
+
+def _mark_runtime_db_unavailable(error: Exception) -> None:
+    set_db_init_state(False, f"{type(error).__name__}: {sanitize_db_error(str(error))}")
+
+
+def _load_readonly_equity_daily_bars(
+    normalized_symbol: str,
+) -> tuple[dict[str, dict[str, Any]], int, int, str | None, str | None]:
+    """Assemble genuine non-DB equity daily OHLCV bars from bundled archives + live PSX Lens."""
+    daily_by_date, weekend_filtered, omitted_bars = load_readonly_stock_baseline_bars(normalized_symbol)
+    live_quote_ts: str | None = None
+    live_quote_freshness: str | None = None
+    upstream_not_found = False
+
+    if _uses_psx_lens():
+        try:
+            upstream = provider.history(normalized_symbol, "5Y")
+        except ProviderNotFound:
+            upstream = None
+            upstream_not_found = True
+        except (DataUnavailable, ProviderUnavailable):
+            upstream = None
+        if isinstance(upstream, dict):
+            live_quote_ts = upstream.get("last_updated")
+            live_quote_freshness = upstream.get("freshness_status")
+            prio = source_rank("PSX_LENS")
+            for pt in upstream.get("items") or []:
+                if not isinstance(pt, dict):
+                    continue
+                dt_str = str(pt.get("timestamp") or "")[:10]
+                try:
+                    if not dt_str or is_weekend_date(dt_str):
+                        continue
+                except ValueError:
+                    continue
+                norm = normalize_ohlc_values(
+                    pt.get("open"), pt.get("high"), pt.get("low"), pt.get("close"), pt.get("volume") or 0
+                )
+                if norm is None:
+                    continue
+                op, hi, lo, cl, vol, was_norm = norm
+                daily_by_date[dt_str] = {
+                    "timestamp": dt_str,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cl,
+                    "volume": vol,
+                    "_priority": prio,
+                    "_rank": (prio, 1 if hi > lo else 0, 1 if vol > 0 else 0, 0),
+                    "_normalized": was_norm,
+                    "_source": "PSX_LENS",
+                }
+
+    if not daily_by_date and upstream_not_found:
+        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
+    if not daily_by_date:
+        # Verify whether the symbol is unknown in live catalog when archives had zero bars
+        if _uses_psx_lens():
+            try:
+                provider.stock_detail(normalized_symbol)
+            except ProviderNotFound as error:
+                raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
+            except (DataUnavailable, ProviderUnavailable):
+                pass
+        else:
+            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
+
+    return daily_by_date, weekend_filtered, omitted_bars, live_quote_ts, live_quote_freshness
 
 
 def _load_deduped_historical_daily_bars(
@@ -928,17 +1007,27 @@ def stock_history(
         def load_kse100_history():
             from ..services.psx_provider import PSXLensProviderAdapter
 
-            sdc_rows = db.scalars(
-                select(SectorDailyClose)
-                .where(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"]))
-                .order_by(SectorDailyClose.trade_date.asc(), SectorDailyClose.id.asc())
-            ).all()
-            hp_rows = db.scalars(
-                select(HistoricalPrice)
-                .join(Stock, HistoricalPrice.stock_id == Stock.id)
-                .where(Stock.symbol.in_(["KSE100", "KSE-100"]))
-                .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
-            ).all()
+            db_fallback_used = get_db_init_error() is not None
+            sdc_rows: list = []
+            hp_rows: list = []
+            if not db_fallback_used:
+                try:
+                    sdc_rows = db.scalars(
+                        select(SectorDailyClose)
+                        .where(SectorDailyClose.symbol.in_(["KSE100", "KSE-100"]))
+                        .order_by(SectorDailyClose.trade_date.asc(), SectorDailyClose.id.asc())
+                    ).all()
+                    hp_rows = db.scalars(
+                        select(HistoricalPrice)
+                        .join(Stock, HistoricalPrice.stock_id == Stock.id)
+                        .where(Stock.symbol.in_(["KSE100", "KSE-100"]))
+                        .order_by(HistoricalPrice.timestamp.asc(), HistoricalPrice.id.asc())
+                    ).all()
+                except SQLAlchemyError as db_err:
+                    db.rollback()
+                    _mark_runtime_db_unavailable(db_err)
+                    db_fallback_used = True
+                    sdc_rows, hp_rows = [], []
 
             daily_by_date: dict[str, dict] = {}
             duplicates_removed = 0
@@ -998,6 +1087,10 @@ def stock_history(
                     "_rank": rank,
                     "_normalized": was_norm,
                 }
+
+            if db_fallback_used:
+                for dt_str, op, hi, lo, cl, vol in load_readonly_kse100_bars():
+                    _merge_kse_db_row(dt_str, op, hi, lo, cl, vol, "sector_eod_baseline", None)
 
             for sdc in sdc_rows:
                 _merge_kse_db_row(
@@ -1197,7 +1290,11 @@ def stock_history(
                     if items
                     else "No data available for KSE-100"
                 ),
-                "data_source": f"{provider.source}_DB_FALLBACK" if upstream_error else provider.source,
+                "data_source": (
+                    ("EOD_READONLY_FALLBACK" if upstream_error else f"{provider.source}_READONLY_FALLBACK")
+                    if db_fallback_used
+                    else (f"{provider.source}_DB_FALLBACK" if upstream_error else provider.source)
+                ),
                 "last_session": last_daily_session,
                 "last_session_volume": last_daily_volume,
                 "last_updated": live_quote_ts or (
@@ -1212,8 +1309,11 @@ def stock_history(
                     "reconciled_sessions": sorted(reconciled_sessions),
                     "adjustment_policy": "unadjusted_exchange",
                     "index_history_mode": "mixed_ohlc_and_close_only" if has_intraday_ohlc else "close_only",
+                    **({"read_only_fallback": True} if db_fallback_used else {}),
                 },
             }
+            if db_fallback_used:
+                payload["database_unavailable"] = True
             if upstream_error:
                 payload["freshness_status"] = "STALE"
                 payload["cache_status"] = "STALE"
@@ -1238,7 +1338,48 @@ def stock_history(
                 "data_source": provider.source,
                 "last_updated": utc_now_iso(),
             }
-        stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
+        db_failed = get_db_init_error() is not None
+        stock = None
+        if not db_failed:
+            try:
+                stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
+            except SQLAlchemyError as db_err:
+                db.rollback()
+                _mark_runtime_db_unavailable(db_err)
+                db_failed = True
+        if db_failed:
+            baseline_bars, _, _, _, _ = _load_readonly_equity_daily_bars(normalized_symbol)
+            if not baseline_bars and normalized_symbol not in _get_kaggle_symbols():
+                if _uses_psx_lens():
+                    try:
+                        provider.stock_detail(normalized_symbol)
+                    except ProviderNotFound as error:
+                        raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.") from error
+                    except (DataUnavailable, ProviderUnavailable):
+                        pass
+            detail_msg = (
+                f"Genuine {requested} intraday bars are temporarily unavailable because database tick storage is offline for {normalized_symbol}."
+                if requested in {"1H", "4H"}
+                else f"Genuine {requested} historical intraday bars are not provided by PSX Lens or Yahoo Finance (.KA)."
+            )
+            return {
+                "symbol": normalized_symbol,
+                "range": requested,
+                "items": [],
+                "no_data": True,
+                "message": f"{detail_msg} Switch to 1D, 1W, or 1M for verified historical OHLCV candles.",
+                "high_low_note": "Intraday bars are never fabricated or simulated from daily prices.",
+                "data_source": provider.source,
+                "database_unavailable": True,
+                "last_session": None,
+                "last_session_volume": None,
+                "last_updated": utc_now_iso(),
+                "data_quality": {
+                    "adjustment_policy": "unadjusted_exchange",
+                    "intraday_source": "unavailable",
+                    "read_only_fallback": True,
+                },
+            }
         if stock is None:
             raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
 
@@ -1329,121 +1470,151 @@ def stock_history(
     def load_history():
         from ..services.psx_provider import PSXLensProviderAdapter
 
-        stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
-        if stock is None:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
-        stock_id = stock.id
-        stock_symbol = stock.symbol
-        stock_updated_at = stock.updated_at or utc_now()
-
-        daily_by_date, duplicates_removed, weekend_filtered, omitted_bars = _load_deduped_historical_daily_bars(db, stock_id)
-        ohlc_normalized = 0
-
+        db_fallback_used = get_db_init_error() is not None
+        stock_symbol = normalized_symbol
+        stock_updated_at = utc_now()
+        duplicates_removed = 0
+        weekend_filtered = 0
+        omitted_bars = 0
         reconciled_sessions: list[str] = []
-        latest_verified_hp = max(
-            (dt for dt, bar in daily_by_date.items() if bar["_priority"] >= 4),
-            default="",
-        )
-        sdc_query = select(SectorDailyClose).where(SectorDailyClose.symbol == stock_symbol)
-        if latest_verified_hp:
-            sdc_query = sdc_query.where(SectorDailyClose.trade_date > latest_verified_hp)
-        sdc_rows = db.scalars(sdc_query.order_by(SectorDailyClose.trade_date.asc())).all()
-        for sdc in sdc_rows:
-            dt_str = str(sdc.trade_date)[:10]
+        recent_kse_dates: list[str] = []
+        live_quote_ts: str | None = None
+        live_quote_freshness: str | None = None
+        daily_by_date: dict[str, dict[str, Any]] = {}
+
+        if not db_fallback_used:
             try:
-                if is_weekend_date(dt_str):
-                    continue
-            except ValueError:
-                continue
-            sdc_prio = source_rank(sdc.source)
-            if latest_verified_hp and sdc_prio < 4:
-                continue
-            norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume)
-            if norm is None:
-                continue
-            op, hi, lo, cl, vol, was_norm = norm
-            if sdc.source == "PSX_LENS" and vol <= 0 and op == hi == lo == cl:
-                continue
-            existing = daily_by_date.get(dt_str)
-            if existing is None:
-                daily_by_date[dt_str] = {
-                    "timestamp": dt_str,
-                    "open": op,
-                    "high": hi,
-                    "low": lo,
-                    "close": cl,
-                    "volume": vol,
-                    "_priority": sdc_prio,
-                    "_rank": (sdc_prio, 1, 1 if sdc.open and sdc.open > 0 else 0, 0),
-                    "_normalized": was_norm,
-                    "_source": sdc.source or "unknown",
-                }
-                reconciled_sessions.append(dt_str)
-            elif existing["_priority"] == 0 and sdc_prio > 0 and sdc.open is not None and sdc.open > 0:
-                daily_by_date[dt_str] = {
-                    "timestamp": dt_str,
-                    "open": op,
-                    "high": hi,
-                    "low": lo,
-                    "close": cl,
-                    "volume": vol,
-                    "_priority": sdc_prio,
-                    "_rank": (sdc_prio, 1, 1, 0),
-                    "_normalized": was_norm,
-                    "_source": sdc.source or "unknown",
-                }
-                reconciled_sessions.append(dt_str)
+                stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
+                if stock is None:
+                    raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
+                stock_id = stock.id
+                stock_symbol = stock.symbol
+                stock_updated_at = stock.updated_at or utc_now()
 
-        recent_kse_dates = [
-            str(d)[:10]
-            for d in db.scalars(
-                select(SectorDailyClose.trade_date)
-                .where(SectorDailyClose.symbol == "KSE100")
-                .order_by(SectorDailyClose.trade_date.desc())
-                .limit(20)
-            ).all()
-            if d
-        ]
-        latest_kse_date = recent_kse_dates[0] if recent_kse_dates else None
+                daily_by_date, duplicates_removed, weekend_filtered, omitted_bars = _load_deduped_historical_daily_bars(db, stock_id)
 
-        if _uses_psx_lens():
-            # Require Kaggle seed only on ephemeral storage for symbols actually present in Kaggle catalog.
-            if (
-                is_ephemeral_storage()
-                and normalized_symbol in _get_kaggle_symbols()
-                and not any(bar.get("_source") == "kaggle" for bar in daily_by_date.values())
-            ):
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Kaggle historical data is temporarily unavailable for {normalized_symbol}. Please retry.",
+                latest_verified_hp = max(
+                    (dt for dt, bar in daily_by_date.items() if bar["_priority"] >= 4),
+                    default="",
                 )
-            existing_dates = set(daily_by_date.keys())
-            unverified_dates = {dt for dt, bar in daily_by_date.items() if bar["_priority"] == 0}
-            new_bars, _ = reconcile_symbol_history_gap(
-                db,
-                stock,
-                existing_dates,
-                unverified_dates=unverified_dates,
-                latest_kse_date=latest_kse_date,
-                recent_kse_dates=recent_kse_dates,
-            )
-            for nb in new_bars:
-                dt_str = nb["timestamp"][:10]
-                prio = nb.get("_priority", 5)
-                daily_by_date[dt_str] = {
-                    "timestamp": dt_str,
-                    "open": nb["open"],
-                    "high": nb["high"],
-                    "low": nb["low"],
-                    "close": nb["close"],
-                    "volume": nb["volume"],
-                    "_priority": prio,
-                    "_rank": (prio, 1, 1, 0),
-                    "_normalized": False,
-                    "_source": nb.get("_source", "unknown"),
-                }
-                if dt_str not in reconciled_sessions:
-                    reconciled_sessions.append(dt_str)
+                sdc_query = select(SectorDailyClose).where(SectorDailyClose.symbol == stock_symbol)
+                if latest_verified_hp:
+                    sdc_query = sdc_query.where(SectorDailyClose.trade_date > latest_verified_hp)
+                sdc_rows = db.scalars(sdc_query.order_by(SectorDailyClose.trade_date.asc())).all()
+                for sdc in sdc_rows:
+                    dt_str = str(sdc.trade_date)[:10]
+                    try:
+                        if is_weekend_date(dt_str):
+                            continue
+                    except ValueError:
+                        continue
+                    sdc_prio = source_rank(sdc.source)
+                    if latest_verified_hp and sdc_prio < 4:
+                        continue
+                    norm = normalize_ohlc_values(sdc.open, sdc.high, sdc.low, sdc.close, sdc.volume)
+                    if norm is None:
+                        continue
+                    op, hi, lo, cl, vol, was_norm = norm
+                    if sdc.source == "PSX_LENS" and vol <= 0 and op == hi == lo == cl:
+                        continue
+                    existing = daily_by_date.get(dt_str)
+                    if existing is None:
+                        daily_by_date[dt_str] = {
+                            "timestamp": dt_str,
+                            "open": op,
+                            "high": hi,
+                            "low": lo,
+                            "close": cl,
+                            "volume": vol,
+                            "_priority": sdc_prio,
+                            "_rank": (sdc_prio, 1, 1 if sdc.open and sdc.open > 0 else 0, 0),
+                            "_normalized": was_norm,
+                            "_source": sdc.source or "unknown",
+                        }
+                        reconciled_sessions.append(dt_str)
+                    elif existing["_priority"] == 0 and sdc_prio > 0 and sdc.open is not None and sdc.open > 0:
+                        daily_by_date[dt_str] = {
+                            "timestamp": dt_str,
+                            "open": op,
+                            "high": hi,
+                            "low": lo,
+                            "close": cl,
+                            "volume": vol,
+                            "_priority": sdc_prio,
+                            "_rank": (sdc_prio, 1, 1, 0),
+                            "_normalized": was_norm,
+                            "_source": sdc.source or "unknown",
+                        }
+                        reconciled_sessions.append(dt_str)
+
+                recent_kse_dates = [
+                    str(d)[:10]
+                    for d in db.scalars(
+                        select(SectorDailyClose.trade_date)
+                        .where(SectorDailyClose.symbol == "KSE100")
+                        .order_by(SectorDailyClose.trade_date.desc())
+                        .limit(20)
+                    ).all()
+                    if d
+                ]
+                latest_kse_date = recent_kse_dates[0] if recent_kse_dates else None
+
+                if _uses_psx_lens():
+                    # Require Kaggle seed only on ephemeral storage for symbols actually present in Kaggle catalog.
+                    if (
+                        is_ephemeral_storage()
+                        and normalized_symbol in _get_kaggle_symbols()
+                        and not any(bar.get("_source") == "kaggle" for bar in daily_by_date.values())
+                    ):
+                        raise HTTPException(
+                            status_code=503,
+                            detail=f"Kaggle historical data is temporarily unavailable for {normalized_symbol}. Please retry.",
+                        )
+                    existing_dates = set(daily_by_date.keys())
+                    unverified_dates = {dt for dt, bar in daily_by_date.items() if bar["_priority"] == 0}
+                    new_bars, _ = reconcile_symbol_history_gap(
+                        db,
+                        stock,
+                        existing_dates,
+                        unverified_dates=unverified_dates,
+                        latest_kse_date=latest_kse_date,
+                        recent_kse_dates=recent_kse_dates,
+                    )
+                    for nb in new_bars:
+                        dt_str = nb["timestamp"][:10]
+                        prio = nb.get("_priority", 5)
+                        daily_by_date[dt_str] = {
+                            "timestamp": dt_str,
+                            "open": nb["open"],
+                            "high": nb["high"],
+                            "low": nb["low"],
+                            "close": nb["close"],
+                            "volume": nb["volume"],
+                            "_priority": prio,
+                            "_rank": (prio, 1, 1, 0),
+                            "_normalized": False,
+                            "_source": nb.get("_source", "unknown"),
+                        }
+                        if dt_str not in reconciled_sessions:
+                            reconciled_sessions.append(dt_str)
+            except SQLAlchemyError as db_err:
+                db.rollback()
+                _mark_runtime_db_unavailable(db_err)
+                db_fallback_used = True
+
+        if db_fallback_used:
+            (
+                daily_by_date,
+                weekend_filtered,
+                omitted_bars,
+                live_quote_ts,
+                live_quote_freshness,
+            ) = _load_readonly_equity_daily_bars(normalized_symbol)
+            duplicates_removed = 0
+            reconciled_sessions = []
+            recent_kse_dates = [b[0] for b in load_readonly_kse100_bars()[-20:][::-1]]
+            if not daily_by_date:
+                raise DataUnavailable(f"Historical data for {normalized_symbol} is temporarily unavailable while the database is offline.")
 
         ohlc_normalized = sum(1 for bar in daily_by_date.values() if bar.get("_normalized"))
         daily_items = [
@@ -1467,8 +1638,6 @@ def stock_history(
             q = None
         if isinstance(q, tuple):
             q = q[0]
-        live_quote_ts = None
-        live_quote_freshness = None
         q_date = ""
         if isinstance(q, dict):
             q_date = (q.get("last_traded") or "")[:10]
@@ -1483,7 +1652,7 @@ def stock_history(
                 safe_high = max(float(q_high) if q_high is not None and q_high > 0 else float(q_price), safe_open, float(q_price))
                 safe_low = min(float(q_low) if q_low is not None and q_low > 0 else float(q_price), safe_open, float(q_price))
                 safe_vol = int(q_vol) if q_vol is not None and q_vol >= 0 else 0
-                if last_ts < q_date and (q_open is None or q_vol is None):
+                if not db_fallback_used and last_ts < q_date and (q_open is None or q_vol is None):
                     try:
                         pkt_tz = timezone(timedelta(hours=5))
                         q_day_start_utc = datetime.strptime(q_date, "%Y-%m-%d").replace(tzinfo=pkt_tz).astimezone(timezone.utc).replace(tzinfo=None)
@@ -1609,8 +1778,11 @@ def stock_history(
                 "missing_recent_sessions": missing_recent,
                 "adjustment_policy": "corporate_action_adjusted",
                 **({"corporate_actions_applied": applied_actions} if applied_actions else {}),
+                **({"read_only_fallback": True} if db_fallback_used else {}),
             },
         }
+        if db_fallback_used:
+            payload["database_unavailable"] = True
         if live_quote_freshness:
             payload["freshness_status"] = live_quote_freshness
         return payload
@@ -1624,20 +1796,44 @@ def stock_indicators(symbol: str, db: Session = Depends(get_db)):
     normalized_symbol = symbol.upper()
 
     def load_indicators():
-        stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
-        if stock is None:
-            raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
-        by_date, _, _, _ = _load_deduped_historical_daily_bars(db, stock.id)
+        db_fallback_used = get_db_init_error() is not None
+        by_date: dict[str, dict[str, Any]] = {}
+        stock_symbol = normalized_symbol
+        updated_iso = utc_now_iso()
+
+        if not db_fallback_used:
+            try:
+                stock = db.scalar(select(Stock).where(Stock.symbol == normalized_symbol))
+                if stock is None:
+                    raise HTTPException(status_code=404, detail=f"Stock symbol {normalized_symbol} was not found.")
+                stock_symbol = stock.symbol
+                updated_iso = _utc_iso(stock.updated_at)
+                by_date, _, _, _ = _load_deduped_historical_daily_bars(db, stock.id)
+            except SQLAlchemyError as db_err:
+                db.rollback()
+                _mark_runtime_db_unavailable(db_err)
+                db_fallback_used = True
+
+        if db_fallback_used:
+            by_date, _, _, live_ts, _ = _load_readonly_equity_daily_bars(normalized_symbol)
+            if live_ts:
+                updated_iso = live_ts
+            if not by_date:
+                raise DataUnavailable(f"Indicator history for {normalized_symbol} is temporarily unavailable while the database is offline.")
+
         ordered = [by_date[d] for d in sorted(by_date)]
         ordered, _ = filter_isolated_typo_outliers(ordered)
-        ordered, _ = adjust_bars_for_corporate_actions(stock.symbol, ordered)
+        ordered, _ = adjust_bars_for_corporate_actions(stock_symbol, ordered)
         closes = [b["close"] for b in ordered]
-        return {
-            "symbol": stock.symbol,
+        payload = {
+            "symbol": stock_symbol,
             **calculate_indicators(closes),
             "data_source": provider.source,
-            "last_updated": _utc_iso(stock.updated_at),
+            "last_updated": updated_iso,
         }
+        if db_fallback_used:
+            payload["database_unavailable"] = True
+        return payload
 
     return _cached_response(f"indicators:{normalized_symbol}", "historical", load_indicators)
 

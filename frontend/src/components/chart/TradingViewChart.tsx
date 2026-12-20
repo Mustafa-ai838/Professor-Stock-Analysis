@@ -17,7 +17,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { PricePoint } from "../../types";
-import { DEFAULT_RSI_HEIGHT_RATIO, isKse100Symbol } from "../../config/chartConfig";
+import { DEFAULT_RSI_HEIGHT_RATIO } from "../../config/chartConfig";
 import { BandFillPrimitive } from "./BandFillPrimitive";
 import {
   computeBollingerBands,
@@ -290,7 +290,8 @@ export function TradingViewChart({
   }, [bars, isIntraday]);
 
   const { cleanBars, chartTimes } = normalizedData;
-  const isCloseOnlyIndex = isKse100Symbol(symbol) && !cleanBars.some((b) => b.high > b.low);
+  const isCloseOnlyIndex = !cleanBars.some((b) => b.high > b.low);
+  const closeOnlyExists = cleanBars.some((b) => b.high === b.low);
   const hasBars = cleanBars.length > 0;
 
   // Compute all indicator series arrays aligned 1:1 with cleanBars
@@ -380,6 +381,7 @@ export function TradingViewChart({
     const curComputed = initial.computed;
     const curIndicators = initial.indicators;
     const curCloseOnly = initial.isCloseOnlyIndex;
+    const mainLineVisible = curCloseOnly || closeOnlyExists;
     const desktop = isDesktopViewport();
 
     const viewKey = `${symbol}:${timeframe}`;
@@ -554,21 +556,21 @@ export function TradingViewChart({
       {
         color: "#2962ff",
         lineWidth: 2,
-        priceLineVisible: showLine,
+        priceLineVisible: mainLineVisible,
         priceLineColor: "#2962ff",
         priceLineStyle: LineStyle.Dashed,
-        lastValueVisible: showLine,
+        lastValueVisible: mainLineVisible,
         crosshairMarkerVisible: true,
-        visible: showLine,
+        visible: mainLineVisible,
       },
       0,
     );
     mainLineSeries.setData(curBars.map((bar, i) => ({ time: curTimes[i], value: bar.close })));
     candleSeries.setData(
-      curBars.map((b, i) =>
-        curCloseOnly
-          ? { time: curTimes[i], open: b.close, high: b.close, low: b.close, close: b.close }
-          : { time: curTimes[i], open: b.open, high: b.high, low: b.low, close: b.close },
+      curBars.flatMap((b, i) =>
+        b.high > b.low
+          ? [{ time: curTimes[i], open: b.open, high: b.high, low: b.low, close: b.close }]
+          : [],
       ),
     );
     candleSeriesRef.current = candleSeries;
@@ -1054,11 +1056,9 @@ export function TradingViewChart({
 
     if (prevTailStillMatches || appendedSingleBar) {
       const b = cleanBars[tailIdx];
-      bag.candleSeries.update(
-        isCloseOnlyIndex
-          ? { time: tailTime, open: b.close, high: b.close, low: b.close, close: b.close }
-          : { time: tailTime, open: b.open, high: b.high, low: b.low, close: b.close },
-      );
+      if (b.high > b.low) {
+        bag.candleSeries.update({ time: tailTime, open: b.open, high: b.high, low: b.low, close: b.close });
+      }
       bag.mainLineSeries.update({ time: tailTime, value: b.close });
 
       if (computed.bb) {
@@ -1126,10 +1126,10 @@ export function TradingViewChart({
     } else {
       // Full array refresh (e.g. cache stub replaced by full history)
       bag.candleSeries.setData(
-        cleanBars.map((b, i) =>
-          isCloseOnlyIndex
-            ? { time: chartTimes[i], open: b.close, high: b.close, low: b.close, close: b.close }
-            : { time: chartTimes[i], open: b.open, high: b.high, low: b.low, close: b.close },
+        cleanBars.flatMap((b, i) =>
+          b.high > b.low
+            ? [{ time: chartTimes[i], open: b.open, high: b.high, low: b.low, close: b.close }]
+            : [],
         ),
       );
       bag.mainLineSeries.setData(cleanBars.map((b, i) => ({ time: chartTimes[i], value: b.close })));
@@ -1331,12 +1331,12 @@ export function TradingViewChart({
         </div>
         {activeReadout && (
           <div className="tv-ohlc-bar">
-            {isCloseOnlyIndex && activeReadout.open === activeReadout.high && activeReadout.high === activeReadout.low && activeReadout.low === activeReadout.close ? (
+            {activeReadout.open === activeReadout.high && activeReadout.high === activeReadout.low && activeReadout.low === activeReadout.close ? (
               <>
                 <span className="tv-ohlc-item">
                   Close <span className={`tv-ohlc-num ${activeReadout.change >= 0 ? "tv-up" : "tv-down"}`}>{activeReadout.close.toFixed(2)}</span>
                 </span>
-                <span className="tv-data-note">Index feed has closes only.</span>
+                <span className="tv-data-note">Close price only · no genuine OHLC.</span>
               </>
             ) : (
               <>

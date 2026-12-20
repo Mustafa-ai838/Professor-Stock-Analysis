@@ -2063,8 +2063,10 @@ class PSXLensProviderAdapter:
         if timeframe not in {"daily", "weekly", "monthly"}:
             timeframe = "daily"
 
+        from ..database.session import get_db_init_error
+
         db_recent: dict[str, list[tuple[str, float, int]]] | None = None
-        if db is not None:
+        if db is not None and get_db_init_error() is None:
             try:
                 from sqlalchemy import select
                 from ..models import SectorDailyClose

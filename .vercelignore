@@ -18,3 +18,5 @@ frontend/.env.local
 sector-returns/
 .pytest_cache/
 coverage/
+archive/
+.kilo/

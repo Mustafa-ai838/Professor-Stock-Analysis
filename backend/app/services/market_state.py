@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database.base import utc_now
+from ..database.session import get_db_init_error
 from ..models import MarketSnapshot, SystemJobStatus
 
 SNAPSHOT_OVERVIEW = "market_overview"
@@ -49,6 +50,9 @@ def save_market_snapshot(
     with _MEMORY_LOCK:
         _MEMORY_SNAPSHOTS[key] = clean_payload
 
+    if get_db_init_error() is not None:
+        return
+
     try:
         row = db.scalar(select(MarketSnapshot).where(MarketSnapshot.snapshot_key == key))
         if row is None:
@@ -81,16 +85,17 @@ def save_market_snapshot(
 
 def load_market_snapshot(db: Session, key: str) -> dict[str, Any] | None:
     """Load last saved real market payload from DB, falling back to warm memory."""
-    try:
-        row = db.scalar(select(MarketSnapshot).where(MarketSnapshot.snapshot_key == key))
-        if row is not None and row.payload_json:
-            parsed = json.loads(row.payload_json)
-            if isinstance(parsed, dict):
-                with _MEMORY_LOCK:
-                    _MEMORY_SNAPSHOTS[key] = parsed
-                return dict(parsed)
-    except Exception:
-        pass
+    if get_db_init_error() is None:
+        try:
+            row = db.scalar(select(MarketSnapshot).where(MarketSnapshot.snapshot_key == key))
+            if row is not None and row.payload_json:
+                parsed = json.loads(row.payload_json)
+                if isinstance(parsed, dict):
+                    with _MEMORY_LOCK:
+                        _MEMORY_SNAPSHOTS[key] = parsed
+                    return dict(parsed)
+        except Exception:
+            pass
 
     with _MEMORY_LOCK:
         cached = _MEMORY_SNAPSHOTS.get(key)
@@ -157,6 +162,8 @@ def record_job_status(
     detail: str | None = None,
 ) -> None:
     """Safely record status & timestamps for live price refresh, daily cron, or DB keepalive."""
+    if get_db_init_error() is not None:
+        return
     try:
         _upsert_job_status(
             db,
@@ -173,6 +180,8 @@ def record_job_status(
 
 def get_job_statuses(db: Session) -> dict[str, dict[str, Any]]:
     """Return latest recorded status metadata keyed by job_key."""
+    if get_db_init_error() is not None:
+        return {}
     try:
         rows = db.scalars(select(SystemJobStatus)).all()
         return {

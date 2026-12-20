@@ -6,6 +6,7 @@ import shutil
 import ssl
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -153,6 +154,7 @@ def _resolve_database_url() -> tuple[str, dict]:
 _DB_INIT_LOCK = threading.Lock()
 _DB_INITIALIZED_ENGINE_ID: int | None = None
 _DB_INIT_ERROR: str | None = None
+_DB_LAST_FAILURE_AT: float = 0.0
 _ENGINE_INIT_ERROR: str | None = None
 
 try:
@@ -176,10 +178,29 @@ except Exception as exc:  # pragma: no cover - defensive import guard
 
 
 def set_db_init_state(initialized: bool, error: str | None = None, target_engine=None) -> None:
-    global _DB_INITIALIZED_ENGINE_ID, _DB_INIT_ERROR
+    global _DB_INITIALIZED_ENGINE_ID, _DB_INIT_ERROR, _DB_LAST_FAILURE_AT
     with _DB_INIT_LOCK:
         _DB_INITIALIZED_ENGINE_ID = id(target_engine or engine) if initialized else None
         _DB_INIT_ERROR = sanitize_db_error(error) if error else None
+        _DB_LAST_FAILURE_AT = time.monotonic() if (not initialized and error) else 0.0
+
+
+def should_defer_db_init_retry(cooldown_seconds: float | None = None) -> bool:
+    """Avoid hammering a suspended/unreachable DB on every concurrent request during a short cooldown."""
+    if cooldown_seconds is None:
+        try:
+            cooldown_seconds = float(os.getenv("DB_RETRY_COOLDOWN_SECONDS", "5.0"))
+        except ValueError:
+            cooldown_seconds = 5.0
+    if cooldown_seconds <= 0:
+        return False
+    with _DB_INIT_LOCK:
+        return bool(
+            _DB_INITIALIZED_ENGINE_ID != id(engine)
+            and _DB_INIT_ERROR is not None
+            and _DB_LAST_FAILURE_AT > 0.0
+            and (time.monotonic() - _DB_LAST_FAILURE_AT) < cooldown_seconds
+        )
 
 
 def get_db_init_error() -> str | None:
@@ -187,7 +208,7 @@ def get_db_init_error() -> str | None:
 
 
 def is_db_initialized() -> bool:
-    return _DB_INITIALIZED_ENGINE_ID == id(engine) and _ENGINE_INIT_ERROR is None
+    return _DB_INITIALIZED_ENGINE_ID == id(engine)
 
 
 def is_ephemeral_storage() -> bool:
@@ -250,29 +271,28 @@ def seed_kaggle_data_if_needed() -> bool:
     except Exception:
         return False
 
-    # Attach seed DB and copy Kaggle data
-    db_path = _sqlite_path_from_url(DATABASE_URL)
-    if not db_path:
-        return False
-
+    # Ensure tables exist
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            conn.execute(f"ATTACH DATABASE '{tmp_seed}' AS seed_db")
-            conn.execute(
-                "INSERT OR IGNORE INTO sectors SELECT * FROM seed_db.sectors"
-            )
-            conn.execute(
-                "INSERT OR IGNORE INTO stocks SELECT * FROM seed_db.stocks"
-            )
-            conn.execute(
+        from ..main import ensure_database_initialized
+
+        ensure_database_initialized()
+    except Exception:
+        pass
+
+    # Attach seed DB and copy Kaggle data using SQLAlchemy engine
+    # (avoids raw sqlite3 file lock on Vercel serverless)
+    try:
+        with engine.begin() as conn:
+            raw_conn = conn.connection
+            raw_conn.execute(f"ATTACH DATABASE '{tmp_seed}' AS seed_db")
+            raw_conn.execute("INSERT OR IGNORE INTO sectors SELECT * FROM seed_db.sectors")
+            raw_conn.execute("INSERT OR IGNORE INTO stocks SELECT * FROM seed_db.stocks")
+            raw_conn.execute(
                 "INSERT OR IGNORE INTO historical_prices "
                 "SELECT * FROM seed_db.historical_prices WHERE source = 'kaggle'"
             )
-            conn.commit()
-            conn.execute("DETACH DATABASE seed_db")
-        finally:
-            conn.close()
+            raw_conn.commit()
+            raw_conn.execute("DETACH DATABASE seed_db")
     except Exception:
         return False
     finally:
@@ -337,14 +357,14 @@ _session_seeded = False
 
 def get_db():
     global _session_seeded
-    if not is_db_initialized() and _ENGINE_INIT_ERROR is None:
+    if _DB_INITIALIZED_ENGINE_ID != id(engine):
         from ..main import ensure_database_initialized
 
         ensure_database_initialized()
-    # Seed Kaggle data into ephemeral production database on first request
+    # Seed Kaggle data into ephemeral production database on first request.
+    # Only mark as seeded if seeding actually succeeded; otherwise retry on next request.
     if not _session_seeded and is_ephemeral_storage():
-        seed_kaggle_data_if_needed()
-        _session_seeded = True
+        _session_seeded = seed_kaggle_data_if_needed()
     db = SessionLocal()
     try:
         yield db

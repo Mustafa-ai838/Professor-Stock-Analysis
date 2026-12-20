@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
 import os
 import re
+import shutil
+import sqlite3
 import statistics
+import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -41,6 +46,7 @@ PSX_LENS_BASE = os.getenv("PSXLENS_API_BASE_URL", "https://api.psxlens.com").rst
 PSXDATA_API_BASE = "https://psxdata-api.fastapicloud.dev"
 
 _EOD_JSON_CACHE: tuple[float, dict[str, Any]] | None = None
+_RO_KAGGLE_LOCK = threading.Lock()
 
 
 def load_local_env_files(repo_root: Path | None = None) -> None:
@@ -1536,3 +1542,127 @@ def run_full_backfill(
         "legacy_rows_inserted": legacy_inserted,
         "split_events": upsert_res["split_events"],
     }
+
+
+def _get_readonly_kaggle_db_path() -> Path | None:
+    """Decompress bundled kaggle_seed.db.gz once into temp storage for read-only fallback queries."""
+    seed_gz = Path(__file__).resolve().parents[2] / "kaggle_seed.db.gz"
+    if not seed_gz.is_file():
+        return None
+    target = Path(tempfile.gettempdir()) / "psa_kaggle_seed_ro.db"
+    with _RO_KAGGLE_LOCK:
+        if target.is_file() and target.stat().st_size > 1_000_000:
+            return target
+        tmp_path = target.with_suffix(".tmp")
+        try:
+            with gzip.open(seed_gz, "rb") as f_in, tmp_path.open("wb") as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            tmp_path.replace(target)
+            return target
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            return None
+
+
+def load_readonly_kse100_bars() -> list[tuple[str, float, float, float, float, int]]:
+    """Load verified KSE-100 sessions from bundled sector_history_eod.json without touching DB."""
+    doc = _load_eod_json()
+    bars = (doc.get("kse100") or {}).get("bars") or []
+    out: list[tuple[str, float, float, float, float, int]] = []
+    for pt in bars:
+        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+            continue
+        dt_str = str(pt[0])[:10]
+        try:
+            if not dt_str or is_weekend_date(dt_str):
+                continue
+            val = float(pt[1])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(val) or val <= 0:
+            continue
+        r_val = round(val, 2)
+        out.append((dt_str, r_val, r_val, r_val, r_val, 0))
+    return out
+
+
+def load_readonly_stock_baseline_bars(symbol: str) -> tuple[dict[str, dict[str, Any]], int, int]:
+    """Load genuine non-DB historical bars from kaggle_seed.db.gz and EOD baselines for read-only fallback."""
+    sym = symbol.strip().upper()
+    daily_by_date: dict[str, dict[str, Any]] = {}
+    weekend_filtered = 0
+    omitted_bars = 0
+
+    def _insert_bar(
+        dt_str: str,
+        raw_open: float | None,
+        raw_high: float | None,
+        raw_low: float | None,
+        raw_close: float | None,
+        raw_vol: int | float | None,
+        src: str,
+    ) -> None:
+        nonlocal weekend_filtered, omitted_bars
+        try:
+            if not dt_str or is_weekend_date(dt_str):
+                weekend_filtered += 1
+                return
+        except ValueError:
+            omitted_bars += 1
+            return
+        norm = normalize_ohlc_values(raw_open, raw_high, raw_low, raw_close, raw_vol)
+        if norm is None:
+            omitted_bars += 1
+            return
+        op, hi, lo, cl, vol, was_norm = norm
+        prio = source_rank(src)
+        rank = (prio, 1 if hi > lo else 0, 1 if vol > 0 else 0, 0)
+        existing = daily_by_date.get(dt_str)
+        if existing is not None and rank <= existing["_rank"]:
+            if existing["volume"] <= 0 and vol > 0:
+                existing["volume"] = vol
+            return
+        daily_by_date[dt_str] = {
+            "timestamp": dt_str,
+            "open": op,
+            "high": hi,
+            "low": lo,
+            "close": cl,
+            "volume": vol,
+            "_priority": prio,
+            "_rank": rank,
+            "_normalized": was_norm,
+            "_source": src,
+        }
+
+    # 1. Bundled screener EOD baseline + sector_history_eod.json (priority 1)
+    try:
+        from .screener_enrichment import _load_long_eod_stocks
+
+        for dt_s, cl_v, vol_v in _load_long_eod_stocks().get(sym, []):
+            _insert_bar(dt_s, cl_v, cl_v, cl_v, cl_v, vol_v, "sector_eod_baseline")
+    except Exception:
+        pass
+
+    # 2. Bundled Kaggle OHLCV archive (priority 2)
+    kaggle_path = _get_readonly_kaggle_db_path()
+    if kaggle_path is not None:
+        try:
+            conn = sqlite3.connect(f"file:{kaggle_path.as_posix()}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    "SELECT hp.timestamp, hp.open, hp.high, hp.low, hp.close, hp.volume "
+                    "FROM historical_prices hp "
+                    "JOIN stocks s ON hp.stock_id = s.id "
+                    "WHERE s.symbol = ? "
+                    "ORDER BY hp.timestamp ASC, hp.id ASC",
+                    (sym,),
+                ).fetchall()
+                for ts_r, op_r, hi_r, lo_r, cl_r, vol_r in rows:
+                    _insert_bar(str(ts_r)[:10], op_r, hi_r, lo_r, cl_r, vol_r, "kaggle")
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    return daily_by_date, weekend_filtered, omitted_bars

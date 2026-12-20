@@ -10,11 +10,12 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import models
 from .models.chart_drawing import ChartDrawingDocument
@@ -27,6 +28,7 @@ from .database.session import (
     sanitize_db_error,
     seed_kaggle_data_if_needed,
     set_db_init_state,
+    should_defer_db_init_retry,
     storage_backend_label,
 )
 from .services.intraday_collector import run_collector_loop
@@ -38,6 +40,8 @@ def ensure_database_initialized(*, force: bool = False) -> str | None:
     """Create missing tables/columns safely without crashing ASGI startup on transient DB errors."""
     if not force and is_db_initialized():
         return None
+    if not force and should_defer_db_init_retry():
+        return get_db_init_error()
     try:
         Base.metadata.create_all(bind=engine, checkfirst=True)
         with SessionLocal() as db:
@@ -91,6 +95,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.exception_handler(SQLAlchemyError)
+async def handle_sqlalchemy_error(_request: Request, exc: SQLAlchemyError):
+    """Return structured HTTP 503 rather than raw 500 if PostgreSQL/Neon quota or connectivity fails."""
+    detail = f"{type(exc).__name__}: {sanitize_db_error(str(exc))}"
+    set_db_init_state(False, detail)
+    _init_logger.warning("Database unavailable during request (%s): %s", type(exc).__name__, sanitize_db_error(str(exc)))
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": (
+                "Database is temporarily unavailable due to provider quota or connection limits. "
+                "Public market data and charts remain available in read-only mode; user account, "
+                "watchlist, and portfolio writes will resume automatically once database connectivity recovers."
+            ),
+            "database_unavailable": True,
+            "error_type": type(exc).__name__,
+        },
+    )
+
+
 app.include_router(router)
 app.include_router(chart_drawings_router)
 logging.getLogger(__name__).info("Market data provider initialized with PSX Lens feed.")
